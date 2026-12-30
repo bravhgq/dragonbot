@@ -15,7 +15,7 @@ import {createContext,readDigest,tailStart} from '../memory/context.mjs';
 import {createMemoryEditor} from '../memory/editor.mjs';
 import {callTurns,callTicket,recoverCall,readCallSummary,prepareCallReview,applyCallReview} from '../memory/call-review.mjs';
 import {clearFollowUps,dueFollowUp,pruneFollowUps,removeFollowUp,restoreFollowUps} from '../memory/follow-ups.mjs';
-import {webPlan,webMode,webSummary,searchEngine,engineName,groundExa,wantsCitation,wantsDetail,casualReply,repeatSources,validateQuery,unsafeSearch,noSources,rejectedLink,voicedSearch,waitForSearch} from '../search/web.mjs';
+import {webPlan,webMode,webSummary,searchEngine,engineName,groundExa,wantsCitation,wantsDetail,casualReply,repeatSources,validateQuery,unsafeSearch,noSources,rejectedLink,voicedSearch,waitForSearch as waitForRequest} from '../search/web.mjs';
 import {planReply,pauseMs,typingPause,multiCommand,multiEnabled,preview} from './replies.mjs';
 import {voiceLine} from './voice-reply.mjs';
 import {createRecall,showNotes} from '../memory/recall.mjs';
@@ -44,7 +44,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   let session=[],lastLinks=[],calls=0,tokens=0,handled=0,pending=0,queue=Promise.resolve(),lastWarning=0;
   let lastHits=0,data,storage,fault=false,online=false,busy=false,serial=0,outbound;
   let bubbles=0,searches=0,exaCalls=0,webCalls=0,typing=null,generation=0;
-  let qqSearch=new AbortController();
+  let qqRequests=new AbortController();
   const seen=new Set(),recent=[];
   const pin=owner?'':String(randomInt(10000000,100000000));
   const memory=createContext({count,summarize,policy:contextPolicy,now});
@@ -697,9 +697,9 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     lastLinks=[];online=false;
     generation++;
     serial++;
-    // 只结束这条 QQ 连接的搜索，独立通话保留自己的取消信号。
-    qqSearch.abort();
-    qqSearch=new AbortController();
+    // 只停止等待这条 QQ 连接的图片和搜索，独立通话保留自己的取消信号。
+    qqRequests.abort();
+    qqRequests=new AbortController();
     typing?.abort();
     callQuestion=null;
   }
@@ -724,7 +724,9 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     session=[];lastHits=0;clearFollowUps(data);data.previous='';data.digest=null;memory.reset();
     data.callSummary=null;data.pendingCalls=[];data.callReviewFailed=false;
   }
-  async function reply(msg,value,{split=false,version=serial,connection=generation,checkpoint,withoutLinks,spoken}={}){
+  // 回执和下载可能晚于重连。所有被动回复都沿用接收消息时的连接编号。
+  async function reply(msg,value,{split=false,version=serial,connection,checkpoint,withoutLinks,spoken}){
+    if(connection!==generation)return '';
     const {parts,natural,late}=planReply(value,split&&version===serial);
     let firstSeq=1;
     if(spoken&&parts.length===1&&version===serial&&canChat()&&!voice?.busy){
@@ -790,15 +792,15 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     calls++;searches++;state('searching');
     if(useExa){
       exaCalls++;webCalls++;
-      const pages=await waitForSearch(exa.search(query,time,style,data.exaOnly,signal),signal);
+      const pages=await waitForRequest(exa.search(query,time,style,data.exaOnly,signal),signal);
       if(!live()||!pages.length)return {verified:false};
       calls++;state('reading');
-      const digest=await waitForSearch(readExa(query,time,style,pages,signal),signal);
+      const digest=await waitForRequest(readExa(query,time,style,pages,signal),signal);
       tokens+=digest.tokens||0;
       memory.observe(digest.usage);
       return groundExa(pages,digest.points,style);
     }
-    const result=await waitForSearch(search(query,time,style,signal),signal);
+    const result=await waitForRequest(search(query,time,style,signal),signal);
     tokens+=result.tokens||0;
     memory.observe(result.usage);
     webCalls+=result.webCalls||0;
@@ -808,7 +810,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     if(!composeSearch||!result.passages?.length)return null;
     calls++;state(style==='share'?'considering':'thinking');
     try{
-      const speech=await waitForSearch(composeSearch({question,query,style,time:ctx.time,scene,
+      const speech=await waitForRequest(composeSearch({question,query,style,time:ctx.time,scene,
         notes:ctx.notes,previous:ctx.previous,recent:session.slice(tailStart(session,2000)),
         facts:result.passages.map(p=>p.text)},signal),signal);
       tokens+=speech?.tokens||0;
@@ -916,12 +918,13 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       owner=id;
       setOwner(owner);
       load();
-      await reply(msg,'绑定成功。现在只有你能和我私聊，发一句「你好」试试吧。');
-      return ready();
+      await reply(msg,'绑定成功。现在只有你能和我私聊，发一句「你好」试试吧。',{version,connection});
+      if(connection===generation)ready();
+      return;
     }
     load();
     if(fault){
-      await reply(msg,'本机加密记忆暂不可用。请检查电脑上的 DragonBot 窗口后重新连接。');
+      await reply(msg,'本机加密记忆暂不可用。请检查电脑上的 DragonBot 窗口后重新连接。',{version,connection});
       return state('memoryError');
     }
     delay(data,now());
@@ -1027,7 +1030,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     const ms=now();
     while(recent.length&&ms-recent[0]>60000)recent.shift();
     if(recent.length>=12){
-      if(ms-lastWarning>60000){lastWarning=ms;await reply(msg,'一分钟内已经收到 12 条提问，稍等一下再试。');}
+      if(ms-lastWarning>60000){lastWarning=ms;await reply(msg,'一分钟内已经收到 12 条提问，稍等一下再试。',{version,connection});}
       return state('online');
     }
     recent.push(ms);
@@ -1044,12 +1047,16 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     ctx.callSupport=!!(plain&&canCall()&&!web.direct&&!web.explicit&&!web.caption&&mentionsCall(text));
     ctx.callSkill=ctx.callSupport&&callCandidate(text);
     if(images.length){
+      const {signal}=qqRequests;
       state('viewing');
-      try{ctx.images=await readImages(images);}
+      try{ctx.images=await waitForRequest(readImages(images),signal);}
       catch(e){
-        await reply(msg,e instanceof PictureError?e.message:'这张图没能打开，试试发原图。');
-        return state('pictureError');
+        if(connection!==generation)return;
+        await reply(msg,e instanceof PictureError?e.message:'这张图没能打开，试试发原图。',{version,connection});
+        if(connection===generation)state('pictureError');
+        return;
       }
+      if(connection!==generation)return;
     }
     if(data.notes.length)ctx.notes=await recall.search(data,web.direct??text,{turns:session});
     if(connection!==generation)return;
@@ -1074,12 +1081,13 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         }
         searching=true;
         const style=wantsDetail(text)?'detail':'chat';
-        const {signal}=qqSearch;
+        const {signal}=qqRequests;
         const result=await lookup(query,ctx.time,style,()=>connection===generation&&!fault,signal);
         if(connection!==generation)return;
         if(!result.verified){
           await reply(msg,noSources,{connection});
-          return state('noSources');
+          if(connection===generation)state('noSources');
+          return;
         }
         const scene=images.length?pictureSummary(response):'';
         const final=await phrase(result,web.direct??web.caption??text,query,ctx,scene,style,signal)??result;
@@ -1122,6 +1130,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         network==='connection'?'暂时连不上 API，请检查服务地址和电脑的「偏好设置 → 网络代理」。':
         '暂时没连上模型，稍后再试。';
       await reply(msg,problem,{connection});
+      if(connection!==generation)return;
       state(searching?'webError':'apiError',{http:Number(e.http)||0,network,...(e.subscription?{subscription:e.subscription,subscriptionStage:e.stage,subscriptionAttempts:e.attempts}:{})});return;
     }
     if(connection!==generation)return;
@@ -1188,7 +1197,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     // single decision into repeated background lookups.
     reserveLookup(data,id);
     if(!save())return null;
-    const {signal}=qqSearch;
+    const {signal}=qqRequests;
     const result=await lookup(query,ctx.time,'share',live,signal);
     if(!live())return null;
     const key=shareKey(result,data,session);

@@ -5,6 +5,8 @@ import {dispatchEvent} from '@tencent-connect/qqbot-nodejs/protocol';
 import {readPictures,pictures,PictureError} from '../../src/chat/vision.mjs';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
 const example={content_type:'image/png',url:'https://multimedia.nt.qq.com.cn/download?fixture=true'};
+const incoming=(id,content,attachments=[])=>({kind:'c2c',author:{id:'owner'},messageId:id,content,attachments,
+  replyTarget:{scope:'c2c',targetId:'owner',msgId:id}});
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
 test('QQ image-only C2C message routes to vision. No model call or transfer for strangers. Only the caption and scene are available for encrypted chat resumption.',async()=>{
   const sdk=new QQBot({appId:'123456',appSecret:'dummy'});
@@ -61,4 +63,56 @@ test('Unavailable attachments do not lead to made-up descriptions',async()=>{
     ask:async()=>{calls++;},readImages:async()=>{throw new Error('no');}});
   await d.handle({kind:'c2c',author:{id:'owner'},messageId:'1',attachments:[example],replyTarget:{scope:'c2c',targetId:'owner',msgId:'1'},content:'好笑吗'});
   assert.equal(calls,0);assert.match(replies[0],/原图/);
+});
+
+test('QQ 暂停或重连后旧图片失败不再发消息，也不改变当前连接状态',async()=>{
+  for(const reconnect of [false,true]){
+    const started=Promise.withResolvers(),image=Promise.withResolvers(),sent=[],states=[];
+    const d=createDialogue({owner:'owner',report:(name,s)=>states.push([name,s.qqState]),
+      send:async(t,s)=>sent.push([t.msgId,s]),ask:async()=>assert.fail('旧图片不能交给模型'),
+      readImages:()=>{started.resolve();return image.promise;}});
+    d.ready();
+    const old=d.handle(incoming('old','看图',[example]));
+    await started.promise;
+    d.localReady(reconnect?'retry':'paused');
+    if(reconnect)d.ready();
+    image.reject(reconnect?new PictureError('旧图片已失效'):Error('timeout'));
+    await old;
+    assert.deepEqual(sent,[]);
+    assert.deepEqual(states.at(-1),reconnect?['online','online']:['local','paused']);
+    d.disconnect();
+  }
+});
+
+test('QQ 重连不等待旧图片，迟到的图片不能进入模型或记忆',async()=>{
+  const started=Promise.withResolvers(),image=Promise.withResolvers(),sent=[],queries=[];
+  let saved;
+  const d=createDialogue({owner:'owner',report(){},openStorage:()=>({load:()=>null,save:data=>{saved=structuredClone(data);}}),
+    send:async(t,s)=>sent.push([t.msgId,s]),ask:async(h,q,c)=>{queries.push([q,!!c.images]);return {out:'听到了。'};},
+    readImages:()=>{started.resolve();return image.promise;}});
+  d.ready();
+  const old=d.handle(incoming('old','旧图片',[example]));
+  await started.promise;
+  d.localReady('retry');d.ready();
+  await d.handle(incoming('new','现在能听见吗？'));
+  assert.deepEqual(sent,[['new','听到了。']]);
+  image.resolve([{type:'input_image',image_url:'data:image/png;base64,AAAA'}]);
+  await old;
+  assert.deepEqual(queries,[['现在能听见吗？',false]]);
+  assert.deepEqual(saved.turns,[{user:'现在能听见吗？',assistant:'听到了。'}]);
+  d.disconnect();
+});
+
+test('图片错误消息已发出，旧连接的发送回执不能覆盖新连接状态',async()=>{
+  const sending=Promise.withResolvers(),receipt=Promise.withResolvers(),states=[];
+  const d=createDialogue({owner:'owner',report:(name,s)=>states.push([name,s.qqState]),
+    readImages:async()=>{throw new PictureError('图片已失效');},
+    send:async(t,s)=>{sending.resolve([t.msgId,s]);await receipt.promise;}});
+  d.ready();
+  const old=d.handle(incoming('old','看图',[example]));
+  assert.deepEqual(await sending.promise,['old','图片已失效']);
+  d.localReady('retry');d.ready();
+  receipt.resolve();await old;
+  assert.deepEqual(states.at(-1),['online','online']);
+  d.disconnect();
 });

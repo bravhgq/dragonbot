@@ -50,6 +50,26 @@ test('Private pairing requires correct local PIN when no openid was provided',as
  assert.equal(history.length,1);
  assert.equal(sent.length,2);
 });
+test('绑定回执晚于 QQ 暂停时不能恢复接收消息，真正重连后才可继续',async()=>{
+  const sending=Promise.withResolvers(),receipt=Promise.withResolvers(),ids=[];
+  const {bot,states,binding}=make('',{send:async target=>{
+    ids.push(target.msgId);
+    if(target.msgId==='pair'){sending.resolve();await receipt.promise;}
+  }});
+  bot.ready();
+  const old=bot.handle(event('绑定 '+states[0].pin,'pair'));
+  await sending.promise;
+  assert.deepEqual(binding,['owner']);
+  bot.localReady('paused');
+  receipt.resolve();await old;
+  await bot.handle(event('旧消息','stale'));
+  assert.deepEqual(ids,['pair']);
+  assert.equal(states.at(-1).qqState,'paused');
+  bot.ready();
+  await bot.handle(event('收到吗？','new'));
+  assert.deepEqual(ids,['pair','new']);
+  bot.disconnect();
+});
 test('Messages stay ordered past the old 8-turn cap; slash commands are local',async()=>{
  const {bot,history,sent,states}=make();
  await Promise.all([bot.handle(event('one','1')),bot.handle(event('two','2'))]);
@@ -74,6 +94,24 @@ test('Provider failures and send errors do not echo sensitive messages',async()=
  const y=make('owner',{send:async()=>{throw new Error('send failure')}});
  await y.bot.handle(event('hi'));
  assert.equal(y.states.at(-1).name,'sendError');
+});
+test('模型和搜索的错误提示已发出，迟到的发送回执不能覆盖重连状态',async()=>{
+  const timeout=async()=>{throw Error('timeout');};
+  for(const [question,options,expected] of [
+    ['听见了吗？',{ask:timeout},/API 回复超时/],
+    ['/搜索 天气预报',{search:timeout},/联网查得太久/],
+    ['/搜索 天气预报',{search:async()=>({verified:false})},/公开来源/]
+  ]){
+    const sending=Promise.withResolvers(),receipt=Promise.withResolvers();
+    const {bot,states}=make('owner',{...options,send:async(_,s)=>{sending.resolve(s);await receipt.promise;}});
+    bot.ready();
+    const old=bot.handle(event(question));
+    assert.match(await sending.promise,expected);
+    bot.localReady('retry');bot.ready();
+    receipt.resolve();await old;
+    assert.equal(states.at(-1).name,'online');
+    bot.disconnect();
+  }
 });
 test('QQ and the panel distinguish model timeouts from connection failures without raw proxy errors',async()=>{
   for(const [properties,network,match] of [
