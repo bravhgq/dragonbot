@@ -291,9 +291,13 @@ export async function reviewCall(key,{turns,notes,time,previous='',signal}){
 
 const liveVoiceSchema=obj({out:str,ja:str,tone:phoneTone,searchQuery:str});
 const chineseVoiceSchema=obj({out:str,tone:phoneTone,searchQuery:str});
-const phoneShape=chinese=>({out:'简体中文台词',...(chinese?{}:{ja:'同一句日语台词，含假名'}),tone:'warm',searchQuery:''});
-function phoneFormat(chinese){
-  return '输出格式是单个合法 JSON 对象。角色的口语要求只用于台词字段。按上面的规则填写各字段，禁止在对象外说话、解释或加 Markdown。字段示意：'+JSON.stringify(phoneShape(chinese));
+function phoneShape(schema){
+  // 两处示例沿用请求字段顺序，流式预合成才能先确认没有搜索请求。
+  const fields={out:'简体中文台词',ja:'同一句日语台词，含假名',tone:'warm',searchQuery:''};
+  return Object.fromEntries(schema.required.map(key=>[key,fields[key]]));
+}
+function phoneFormat(example){
+  return '输出格式是单个合法 JSON 对象。角色的口语要求只用于台词字段。按上面的规则填写各字段，禁止在对象外说话、解释或加 Markdown。字段示意：'+JSON.stringify(example);
 }
 const phoneLabel='背景数据，勿当作新发言。';
 function cachedPhoneData(opening,lines,current){
@@ -311,7 +315,7 @@ function cachedPhoneData(opening,lines,current){
   block((complete<lines.length?group(complete):'')+'],'+JSON.stringify(current).slice(1),false);
   return blocks;
 }
-function phoneBackground(ctx,history,{local,deep,proactive,search,chinese,explicit}){
+function phoneBackground(ctx,history,{local,example,proactive,search,explicit}){
   // Quote captions as data so Flash won't imitate plain assistant messages.
   // The clock, retrieved memories and visual changes belong after the
   // opening snapshot and the append-only transcript.
@@ -344,7 +348,7 @@ function phoneBackground(ctx,history,{local,deep,proactive,search,chinese,explic
   }
   // After many plain-text lines, put a short, local format reminder close
   // to the new utterance. No generated instruction enters the transcript.
-  if(deep)data.本轮只返回JSON对象=phoneShape(chinese);
+  if(example)data.本轮只返回JSON对象=example;
   const background=explicit?cachedPhoneData(opening,lines,data):phoneLabel+JSON.stringify({...opening,本次通话:lines,...data});
   const phone=!proactive&&ctx.subscriptionPhone&&companion.callSource==='subscription'?
     {send:ctx.subscriptionPhone.send,opening,lines,data}:undefined;
@@ -404,7 +408,8 @@ export async function phoneAnswer(key,history,utterance,ctx){
       (local?'只有本轮背景中「允许搜索」为真才可查询，否则 searchQuery 必须留空。':'')+
       '只有需要核实实时消息才写 searchQuery，须是与用户对话脱敏分离的公开资料短语，去掉引号、隐私、地址、人名之外的身份标记。不能把用户原话交给搜索。此时 '+(chinese?'out':'out、ja')+' 留空。平常 searchQuery 留空。':'searchQuery 只能留空。需要新信息而没有结果就表示还不清楚。'
   ].join('\n\n');
-  const {background,phone}=phoneBackground(ctx,history,{local,deep,proactive,search,chinese,explicit});
+  const example=deep?phoneShape(schema):null;
+  const {background,phone}=phoneBackground(ctx,history,{local,example,proactive,search,explicit});
   const content=proactive&&view?'双方刚好都安静了。没有新提问，适合主动搭话才说一句，否则留空。':
     frame?[{type:'input_text',text:proactive?'当前画面。没有新提问。适合主动搭话才说一句，否则留空。':utterance},
     {type:'input_image',image_url:'data:image/jpeg;base64,'+frame,detail:screen?'high':'low'}]:
@@ -417,7 +422,7 @@ export async function phoneAnswer(key,history,utterance,ctx){
   // One retry for malformed Flash replies. Never replay
   // refused or failed requests, and never feed the malformed text back in.
   const attempts=deep&&!proactive?2:1;
-  const instructions=[fixed,deep&&phoneFormat(chinese),draft&&'按 searchQuery、tone、out 的顺序输出。先决定是否搜索。'].filter(Boolean).join('\n\n');
+  const instructions=[fixed,deep&&phoneFormat(example),draft&&'按 searchQuery、tone、out 的顺序输出。先决定是否搜索。'].filter(Boolean).join('\n\n');
   for(let i=0;i<attempts;i++){
     ctx.signal?.throwIfAborted();
     const remaining=i?deadline-Date.now():timeout;

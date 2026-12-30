@@ -19,9 +19,12 @@ const validTurn=t=>validText(t?.user,1300)&&validText(t?.assistant,1050)&&restor
 function asksView(question){
   const text=question.replace(/[\s，。！？、,.?!]/gu,'');
   return /屏幕|镜头|画面|摄像头|视频里|照片里|共享窗口|读屏|拍到|[左右][上下]角/u.test(text)||
-    /看(?:见|到|清|得[见到清]|不[见到清])|能看吗|看一下|看一看|帮我看看|你看这|看看?我|给你看|猜猜这/u.test(text)||
+    /看(?:见|到|清|得[见到清]|不[见到清])|能看吗|看一下|看一看|帮我看看|你看这|(?<!怎么|如何)看我|看看我|给你看|猜猜这/u.test(text)||
     /手[里上]|[拿举穿戴]着|我(?:在[干做](?:啥|什么)|穿的|戴的)|[这那](?:个?是(?:什么|啥|谁|几)|个叫|上面|里面|边有|个呢|个怎么样|个好看|个字)/u.test(text)||
-    /(?:写|显示)的?(?:是)?(?:什么|啥)|(?:什么|哪种)颜色|几[个根]手指|比的?是?几|見え|映っ|見て|camera|onscreen|canyousee|lookatthis|holding/iu.test(text);
+    /(?:写|显示)的?(?:是)?(?:什么|啥)|(?:什么|哪种)颜色|几[个根]手指|比的?是?几|camera|onscreen|canyousee|lookatthis|holding/iu.test(text)||
+    // 指示词、读字、数手指等短问句也需要画面，避免把「何色が好き」当成看图。
+    /見え|映っ|見て|(?:何|なん)(?:て|と)書[いか]|(?:何|なん)本の?指|指[はがを]?(?:何|なん)本/u.test(text)||
+    /(?:これ|それ|あれ|ここ|そこ|[左右][上下])(?:って|には|[はに])?(?:何|なに|なん)(?:色|本|だ|です|なの|かな|がある|$)/u.test(text);
 }
 
 // Only send the failing step and a fixed category to the browser. A local
@@ -248,6 +251,19 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
     if(!remember)return [];
     return history.filter(validTurn).map(p=>({...p}));
   }
+  // 只释放这段音频。确认丢失时按跳过处理，仍让排队的短问句从播放边界继续。
+  function playbackDeadline(clip,duration){
+    clearTimeout(timer);
+    timer=setTimeout(()=>control({action:'skipped',id:clip}),duration+18000);
+    timer.unref?.();
+  }
+  function speak(reply,header,sound){
+    staged=reply;
+    staged.duration=sound.duration;
+    publish({type:'speak',id:reply.id,...header,...sound});
+    // 主动搭话开口前沿用邀请的有效期，普通回答和问候还需等浏览器解锁声音。
+    if(!topic)playbackDeadline(reply.id,sound.duration);
+  }
   function start(){
     if(begun||ended)return;
     begun=true;
@@ -256,8 +272,8 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
     voice.ready.then(audio=>{
       if(ended||revision!==rev||fragments.length)return;
       const zh=chinese?'喂，听得见吗？我在呢。':'喂？……呵呵，等你呢。';
-      staged={id:id(),greeting:true,line:chinese?zh:'もしもし。……ふふ、待ってたよ。'};
-      publish({type:'speak',id:staged.id,end:-1,zh:caption(staged.line,zh),...audio,...(faces?{aux:false}:{})});
+      const greeting={id:id(),greeting:true,line:chinese?zh:'もしもし。……ふふ、待ってたよ。'};
+      speak(greeting,{end:-1,zh:caption(greeting.line,zh),...(faces?{aux:false}:{})},audio);
     }).catch(error=>{if(!ended&&revision===rev)failTurn(speechIssue(error));});
   }
   function listen(e){
@@ -370,7 +386,7 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
     checks++;nextTopic=t+topics.intervalMs;
     clearFrame();
     const job=turn=new AbortController();
-    const slot=topic={id:d.id,timer:setTimeout(dropTopic,14000)};
+    const slot=topic={id:d.id,timer:setTimeout(()=>{if(topic===slot)dropTopic();},14000)};
     const alive=()=>!ended&&topic===slot&&highest===d.version&&!job.signal.aborted;
     void (async()=>{
       const view=audioOnly?{frame:null}:await visual(job,false);
@@ -387,8 +403,8 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
       faces?.decide('output',line.trim(),clip,job.signal);
       const sound=await voice.speak(line.trim(),result.tone,job.signal);
       if(!alive())return;
-      staged={id:clip,line:line.trim(),topic:slot.id,zh,started:false};
-      publish({type:'speak',id:staged.id,topic:slot.id,end:latestEnd,zh:caption(staged.line,zh),...sound,...faceTone(result.tone)});
+      const aside={id:clip,line:line.trim(),topic:slot.id,zh,started:false};
+      speak(aside,{topic:slot.id,end:latestEnd,zh:caption(aside.line,zh),...faceTone(result.tone)},sound);
     })().catch(()=>{}).finally(()=>{
       // Poor visibility, a deliberate pass and a failed optional lookup are
       // all silence. Never show them as an error in the middle of a call.
@@ -449,7 +465,7 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
           staged=reply;
           reply.pcm=pcm;
           publish(pcm);
-          if(pcm.duration)timer=setTimeout(()=>control({action:'skipped',id:clip}),pcm.duration+18000);
+          if(pcm.duration)playbackDeadline(clip,pcm.duration);
         };
         if(prepared)await prepared(header,update);
         else await streamPcm(voice,spoken,result.tone,job.signal,header,update);
@@ -457,8 +473,7 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
         const sound=await voice.speak(spoken,result.tone,job.signal);
         if(!alive())return;
         markAudio();
-        staged=reply;
-        publish({type:'speak',...header,...sound});
+        speak(reply,header,sound);
       }
     }catch(error){
       if(!alive())return;
@@ -486,20 +501,17 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
     }
     if(!staged||d.id!==staged.id)return false;
     if(d.action==='began'){
+      if(staged.started)return true;
       faces?.cancel('input');
-      if(topic){
-        clearTimeout(topic.timer);
-        topic.timer=setTimeout(dropTopic,30000);
-      }
+      clearTimeout(topic?.timer);
+      if(!staged.pcm)playbackDeadline(staged.id,staged.duration);
       if(!staged.greeting)shift();
       staged.started=true;return true;
     }
     if(d.action==='played'||d.action==='skipped'){
-      if(staged.pcm){
-        if(d.action==='played'&&(!staged.started||!staged.pcm.duration))return false;
-        clearTimeout(timer);
-        if(d.action==='skipped')turn.abort();
-      }
+      if(staged.pcm&&d.action==='played'&&(!staged.started||!staged.pcm.duration))return false;
+      clearTimeout(timer);
+      if(d.action==='skipped')turn?.abort();
       faces?.cancel('output');
       resetQuiet();
       if(topic){

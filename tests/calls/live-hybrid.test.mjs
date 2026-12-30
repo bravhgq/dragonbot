@@ -169,6 +169,30 @@ test('普通聊天不等正在识别的旧图，画面提问只使用新图或�
   assert.equal(input.length,6);
 });
 
+test('中日混合通话识别日语看图、读字与手势提问，普通意见和偏好问题不带画面',async t=>{
+  const ctrl=new AbortController();
+  t.after(()=>ctrl.abort());
+  const sight=subscriptionSight({signal:ctrl.signal,now:()=>0,append:async()=>{},describe:async()=> '蓝色手套'});
+  const {c,next,input}=setup(t,{sight,language:'ja'});
+  c.start();confirm(c,(await next('speak')).id);
+  assert(c.control({action:'camera',on:true,version:1}));
+  let n=0;
+  for(const question of ['これ何色？','これ何？','それは何ですか？','右上に何て書いてある？','今何本指を立ててる？','你看看我。']){
+    c.listen(fragment(++n,question));
+    if(n===1){
+      assert.equal((await next('listening')).inspect,1);
+      assert(await sight.frame({version:1,ticket:token()},{openImage:async()=> '图'}));
+    }
+    confirm(c,(await next('speak')).id);
+    assert.equal(input.at(-1).subscriptionView,'蓝色手套',question);
+  }
+  for(const question of ['你怎么看我的想法？','你如何看我刚才的建议？','何色が好き？','これ何時まで？']){
+    c.listen(fragment(++n,question));
+    confirm(c,(await next('speak')).id);
+    assert.equal(input.at(-1).subscriptionView,undefined,question);
+  }
+});
+
 test('Live 1.2 uses a microphone, data, and an optional single outgoing video track',()=>{
   for(const session of [liveSession({}),listenSession()]){
     assert.equal(session.model,'gpt-live-1.2');assert.equal(session.store,false);
@@ -294,6 +318,68 @@ test('full local context excludes private, unstarted and interrupted speech',asy
   assert.deepEqual(input.at(-1).callTimeline,[]);
   assert.deepEqual(c.resume(),[{user:'等等，先听我说。',assistant:text.out}]);
 });
+test('问候和整段回复丢失播放确认后放行短问句，迟到的确认不会写入记忆',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const deadline=audio.duration+18000;
+  for(const language of ['ja','zh']){
+    const {c,next,input}=setup(t,{language,sight:{speech(){}},fullContext:true});
+    c.start();
+    const hello=await next('speak');
+    t.mock.timers.tick(deadline);
+    assert.equal((await c.poll(-1)).value.type,'idle');
+    assert(!c.control({action:'began',id:hello.id}));
+    c.listen(fragment(1,'你选哪个颜色？'));
+    t.mock.timers.tick(10);await flush();
+    const first=await next('speak');
+    // 浏览器在原期限前才解锁音频。首次开始播放重计时，重复确认不能无限续期。
+    t.mock.timers.tick(12000);
+    assert(c.control({action:'began',id:first.id}));
+    t.mock.timers.tick(deadline-1);
+    assert(c.control({action:'began',id:first.id}));
+    c.listen(fragment(2,'为什么？'));
+    assert.equal((await c.poll(-1)).value.id,first.id);
+    t.mock.timers.tick(1);
+    assert.equal((await c.poll(-1)).value.type,'listening');
+    t.mock.timers.tick(10);await flush();
+    const follow=await next('speak');
+    assert(!c.control({action:'played',id:first.id}));
+    assert.deepEqual(input.map(i=>i.question),['你选哪个颜色？','为什么？']);
+    assert.deepEqual(input.at(-1).callTimeline,[]);
+    assert.deepEqual(c.resume(),[]);
+    confirm(c,follow.id);
+    assert.deepEqual(c.resume(),[{user:'为什么？',assistant:text.out}]);
+    c.stop();
+  }
+});
+
+test('正常确认后旧期限不影响新回复，已开口的主动搭话超时后不进上下文',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let clock=0;
+  const {c,next,input}=setup(t,{fullContext:true,sight:{speech(){}},now:()=>clock});
+  c.start();confirm(c,(await next('speak')).id);
+  t.mock.timers.tick(10000);
+  c.listen(fragment(1,'画什么好？'));
+  t.mock.timers.tick(10);await flush();
+  const reply=await next('speak');
+  t.mock.timers.tick(10000);
+  assert.equal((await c.poll(-1)).value.id,reply.id);
+  confirm(c,reply.id);
+  clock+=60000;
+  assert(c.control({action:'topic',audioOnly:true,id:token(),version:0,after:c.version}));
+  const aside=await next('speak');
+  t.mock.timers.tick(13000);
+  assert(c.control({action:'began',id:aside.id}));
+  t.mock.timers.tick(2000);
+  assert.equal((await c.poll(-1)).value.id,aside.id);
+  t.mock.timers.tick(audio.duration+18000);
+  assert.equal((await c.poll(-1)).value.type,'idle');
+  assert(!c.control({action:'played',id:aside.id}));
+  c.listen(fragment(2,'嗯？'));
+  t.mock.timers.tick(10);await flush();
+  assert.equal(input.at(-1).question,'嗯？');
+  assert.deepEqual(input.at(-1).callTimeline,[{user:'画什么好？',assistant:text.out}]);
+});
+
 test('a failed turn returns to idle, and its expiry cannot clear a newer reply',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   let answers=0;

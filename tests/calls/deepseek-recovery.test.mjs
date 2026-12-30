@@ -56,6 +56,29 @@ function background(req){
   const raw=req.input[1].content;
   return JSON.parse(raw.slice(raw.indexOf('{')));
 }
+test('DeepSeek 中文流式请求的两处 JSON 示例与预合成字段顺序一致',async t=>{
+  const drafts=[];
+  const requests=simulate(t,()=>{
+    const body=requests[0];
+    assert.equal(body.stream,true);
+    const example=background(body).本轮只返回JSON对象;
+    assert(body.input[0].content.includes('字段示意：'+JSON.stringify(example)));
+    assert.deepEqual(Object.keys(example),body.text.format.schema.required);
+    // 模拟模型按示例顺序填充内容，检验实际流解析器能在完成事件前交出草稿。
+    const answer=JSON.stringify({...example,out:'周六一起去看海吧。'});
+    const events=[
+      {type:'response.output_text.delta',sequence_number:1,delta:answer},
+      {type:'response.completed',response:{status:'completed',output_text:answer}}
+    ];
+    return new Response(events.map(event=>'data: '+JSON.stringify(event)+'\n\n').join(''),
+      {headers:{'content-type':'text/event-stream'}});
+  });
+  const response=await reply({language:'zh',onVoiceDraft:d=>drafts.push(d)});
+  assert.equal(requests.length,1);
+  assert.equal(response.out,'周六一起去看海吧。');
+  assert.deepEqual(drafts,[{out:response.out,tone:'warm',done:true}]);
+});
+
 test('DeepSeek keeps a shared prefix across the clock, recall, screen changes and search permissions',async t=>{
   const requests=simulate(t,()=>result(line));
   const pairs=Array.from({length:181},(_,i)=>({user:'今天画第'+i+'页。',assistant:'给第'+i+'页画颗星吧。'}));
