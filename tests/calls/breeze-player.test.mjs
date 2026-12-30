@@ -205,6 +205,42 @@ test('whole Breeze discards stale playback and waits for began before reporting 
   }
 });
 
+test('整句配音立即播放，所有线路均等待 began 确认，拒绝或重试耗尽后撤回',async()=>{
+  const clip={type:'speak',id:'one',end:1,sound:chunk(240)};
+  for(const route of ['live','local','fallback']){
+    for(const reply of [{accepted:true},{accepted:false},null]){
+      const ack=Promise.withResolvers(),f=phone({ack:ack.promise});
+      Object.assign(f.env,{liveLocal:route!=='local',localAsr:route==='local',micBridge:{talking:false}});
+      if(route==='fallback')delete f.env.window.AstraBreeze;
+      f.handle(clip,1);await tick();
+      assert.equal(f.nodes.length,1);
+      assert.equal(f.nodes[0].at,0);
+      f.advance(.25);await tick();
+      assert.deepEqual(f.events,[['began','one']]);
+      assert.ok(f.nodes[0].off);
+      ack.resolve(reply);await tick();
+      assert.deepEqual(f.events,[['began','one'],[reply?.accepted?'played':'skipped','one']]);
+      assert.equal(f.env.playingId,'');assert.equal(f.env.localAudio,null);
+    }
+  }
+});
+
+test('整句配音丢失中间的 listening 也能停播，迟到的确认不会干扰替换音频',async()=>{
+  for(const type of ['thinking','rendering','idle','error']){
+    const ack=Promise.withResolvers(),f=phone({ack:ack.promise});
+    const clip={type:'speak',id:'one',end:1,sound:chunk(240)};
+    f.handle(clip,1);await tick();
+    f.handle({type},1);f.advance(.01);
+    assert.ok(f.nodes[0].stopped&&f.nodes[0].off);
+    assert.equal(f.env.playingId,'');
+    f.handle({...clip,id:'two'},1);await tick();
+    ack.resolve({accepted:true});await tick();
+    assert.equal(f.env.playingId,'two');
+    f.advance(.3);await tick();
+    assert.deepEqual(f.events,[['began','one'],['began','two'],['played','two']]);
+  }
+});
+
 test('Breeze delays playback when suspended and checks the topic again on resume',async()=>{
   for(const expire of [false,true]){
     const f=phone({state:'suspended'});

@@ -7,6 +7,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {createCalls} from '../../src/calls/live.mjs';
 import {asrAvailable,asrFiles,asrManifest,localSession,maxPcm,qwenAsr,qwenAsrFiles,senseAsr,startAsr} from '../../src/calls/local-asr.mjs';
 import {speechSamples} from '../../src/calls/local-asr-gate.mjs';
+import {speechGate} from '../../src/calls/live-interruption.mjs';
 import {callTranscript} from '../../src/calls/local-asr-runtime.mjs';
 import {parseCompanion,installCompanion} from '../../src/companion.mjs';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
@@ -137,7 +138,7 @@ test('the audio worklet ignores silence and clicks, discards a muted partial wor
 
 // Test the page's enable/disable path as well as the processor running in
 // its own realm. The fallback is used by some embedded mobile browsers.
-async function browserMic(worklet,asrPauseMs,boundary,options){
+async function browserMic(worklet,asrPauseMs,boundary,options,send){
   const window={},packets=[];
   const channel={connect(){},disconnect(){}};
   let push;
@@ -166,6 +167,7 @@ async function browserMic(worklet,asrPauseMs,boundary,options){
   runInNewContext(micScript,{window,AudioWorkletNode:window.AudioWorkletNode,AbortController,performance});
   const mic=await window.AstraLocalMic(ctx,{},(pcm,entry)=>{
     packets.push({...entry,bytes:pcm.byteLength});
+    return send?.(pcm,entry);
   },reason=>assert.fail(reason),asrPauseMs,boundary,options);
   mic.enable(true);
   const feed=(frames,volume=0)=>push(typeof volume==='function'?Float32Array.from({length:frames*320},(_,i)=>volume(i)):
@@ -221,6 +223,37 @@ for(const worklet of [true,false]){
     }
   });
 }
+
+test('本机识别保留完整留白，抢话只计算有效发声，跨包时合并同一句',async()=>{
+  const tone=i=>.03*Math.sin(2*Math.PI*i/80);
+  for(const [lead,frames,pause,text,immediate] of [
+    [0,20,0,'明天出门',false],[9,20,0,'明天出门',false],[9,20,10,'明天出门',false],
+    [9,34,0,'明天出门',false],[9,35,0,'明天出门',true],[9,8,0,'停！',true],[0,700,0,'明天出门',true]
+  ]){
+    const heard=[],lengths=[];
+    let clock=0;
+    const session=localSession({now:()=>clock,signal:new AbortController().signal,remember:false,onClosed(){},
+      hybrid:{listen:e=>heard.push(e),stop(){}},
+      recognizer:{async recognize(pcm){lengths.push(pcm.length);return lengths.length===1?text:'';},close(){}}});
+    const {mic,feed,packets}=await browserMic(true,600,null,{autoPause:true},(pcm,entry)=>{
+      // 模拟旧接听页。请求只提供既有序号、分组和音频，不需要另报时长。
+      assert.deepEqual(Object.keys(entry).sort(),['more','phrase','seq']);
+      return session.hear(entry,{openAudio:async()=>Buffer.from(pcm)});
+    });
+    clock=20000;
+    feed(lead,.001);feed(frames/2,tone);
+    feed(pause,.001);feed(frames/2,tone);feed(30,.001);
+    await wait(0);
+    assert.equal(heard.length,1);
+    assert.equal(heard[0].voicedMs,frames*20);
+    assert.deepEqual(lengths,packets.map(p=>p.bytes));
+    assert.equal(lengths.reduce((a,b)=>a+b,0),(lead+frames+pause+6)*640);
+    const gate=speechGate('zh');
+    assert.equal(!!gate.push(heard[0],{busy:true}),immediate);
+    assert.equal(gate.atBoundary()?.delta,immediate?undefined:text);
+    mic.close();session.close();
+  }
+});
 
 test('a pause straddling a 14-second packet boundary is counted once and closes the same phrase',async()=>{
   const ends=[];

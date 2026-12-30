@@ -77,12 +77,13 @@ export function speechGate(language='ja'){
     if(explicit(s))return take();
     if(backchannel(s)||sounds.test(s)){parts=[];return;}
     if(draft)return take();
+    // 本机识别的时间轴保留了前后留白。按有效发声时长限制每段贡献，仍然去掉重叠部分。
     let ms=0,end=-1;
     for(const p of parts){
-      ms+=Math.max(0,p.end_ms-Math.max(end,p.start_ms));
+      const duration=Math.max(0,p.end_ms-Math.max(end,p.start_ms));
+      ms+=Number.isFinite(p.voicedMs)&&p.voicedMs>=0?Math.min(duration,p.voicedMs):duration;
       end=Math.max(end,p.end_ms);
     }
-    // A long gap between two noises is not sustained speech.
     const letters=Array.from(s);
     if(ms>=speechMs&&letters.length>=4&&new Set(letters).size>=3)return take();
   }

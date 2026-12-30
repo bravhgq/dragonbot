@@ -103,13 +103,32 @@ for(const desktop of [false,true])test((desktop?'desktop':'phone')+' visibility 
   window.pagehide();assert.equal(closed,1,'leaving the page ends the call');
 });
 
+test('接听时镜头已断开，抽帧和 WebRTC 模式都会释放轨道并保留语音',async()=>{
+  const code=readFileSync(new URL('../../web/call/live-client.js',import.meta.url),'utf8');
+  const camera=code.slice(code.indexOf('function retire('),code.indexOf("$('camera').onclick="));
+  for(const route of ['localAsr','subscription','webrtc']){
+    let stopped=0;
+    const track={readyState:'ended',stop(){stopped++;}};
+    const view={mode:()=>'active',desktop:false,camBusy:'',camRequest:0,camTrack:null,sharing:false,
+      videoSource:'',localAsr:route==='localAsr',subscription:route==='subscription',relayKey:{},
+      cameraSlot:route==='webrtc'?{currentDirection:'sendonly',sender:{}}:undefined,
+      document:{visibilityState:'visible'},note(){},navigator:{mediaDevices:{
+        async getUserMedia(){return {getVideoTracks:()=>[track],getTracks:()=>[track]};}
+      }}};
+    await runInNewContext(camera+"\nopenVideo('camera','user')",view);
+    assert.equal(stopped,1,route);
+    assert.equal(view.camBusy,'');assert.equal(view.sharing,false);
+    assert.match(view.camProblem,/无法打开镜头，语音仍在继续/);
+  }
+});
+
 test('the call page distinguishes reply, translation, synthesis and session failures without private details',()=>{
   const code=readFileSync(new URL('../../web/call/live-client.js',import.meta.url),'utf8');
   const handlers=code.slice(code.indexOf('function handleLocal('),code.indexOf('async function pollLocal('))+
     code.slice(code.indexOf('function sessionFailure('),code.indexOf('function desktopError('));
   let status,stops=0;
-  const view={actor:null,converted:false,localAsr:false,breeze:null,wholeBreeze:null,
-    stopReply(){stops++;view.breeze=view.wholeBreeze=null;},
+  const view={actor:null,converted:false,localAsr:false,breeze:null,wholeClip:null,
+    stopReply(){stops++;view.breeze=view.wholeClip=null;},
     voiceStatus:s=>{status=s;},finish:(...s)=>{status=s.join(' ');}};
   runInNewContext(handlers,view);
   for(const [kind,pattern] of [
@@ -124,7 +143,7 @@ test('the call page distinguishes reply, translation, synthesis and session fail
     if(!kind.startsWith('voice'))assert.doesNotMatch(status,/配音/);
   }
   assert.equal(stops,0);
-  for(const active of ['breeze','wholeBreeze']){
+  for(const active of ['breeze','wholeClip']){
     view[active]={};
     const before=stops;
     view.handleLocal({type:'error',kind:'voice-timeout',message:'private'});

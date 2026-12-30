@@ -84,10 +84,27 @@ export function startAsr({signal,dir=asrRoot,model=senseAsr,senseLanguage=defaul
   }};
 }
 
+// 只为判断抢话统计有效帧。使用浏览器 20 毫秒分帧和最低能量门限，
+// 保守排除留白及句中静音。识别仍接收原始整包，旧接听页无需提供额外字段。
+function audibleDuration(pcm){
+  const bytesPerFrame=320*2,minPeak=Math.floor(.008*32767),minPower=(.003*32767)**2;
+  let samples=0;
+  for(let i=0;i<pcm.length;i+=bytesPerFrame){
+    const end=Math.min(i+bytesPerFrame,pcm.length),count=(end-i)/2;
+    let power=0,peak=0;
+    for(let j=i;j<end;j+=2){
+      const value=pcm.readInt16LE(j);
+      power+=value*value;peak=Math.max(peak,Math.abs(value));
+    }
+    if(peak>=minPeak&&power>=count*minPower)samples+=count;
+  }
+  return samples/16;
+}
+
 // Exactly one decoder per answered call. Sequence and grouping are part of
 // the authenticated data. Long stretches of speech produce one user turn.
 export function localSession({recognizer,hybrid,sight,remember,signal,onClosed,now=Date.now,timing=false}){
-  let busy=false,closed=false,last=0,group=0,draft='',begin=0,prior=0;
+  let busy=false,closed=false,last=0,group=0,draft='',begin=0,prior=0,voicedMs=0;
   const start=now();
   function close(){
     if(closed)return;
@@ -107,18 +124,20 @@ export function localSession({recognizer,hybrid,sight,remember,signal,onClosed,n
       if(!pcm||closed||signal.aborted)return false;
       const end=Math.max(prior+1,now()-start);
       if(phrase!==group||seq!==last+1||end-prior>23000){
-        draft='';group=phrase;begin=Math.max(0,end-Math.round(pcm.length/32));
+        draft='';voicedMs=0;group=phrase;begin=Math.max(0,end-Math.round(pcm.length/32));
       }
       last=seq;prior=end;
       // Only the final packet contributes to the latency after speech ends.
       const measure=timing&&!more?{seq,at:performance.now()}:null;
+      const duration=audibleDuration(pcm);
       const words=await recognizer.recognize(pcm);
       if(measure)measure.asrMs=performance.now()-measure.at;
       if(closed||signal.aborted)return false;
+      voicedMs+=duration;
       draft=(draft+words).slice(0,1301);
       if(!more){
         if(draft)hybrid.listen({type:'session.input_transcript.delta',event_id:'mic_'+seq,
-          start_ms:begin,end_ms:end,delta:draft,...(measure?{measure}:{})});
+          start_ms:begin,end_ms:end,voicedMs,delta:draft,...(measure?{measure}:{})});
         draft='';group=0;
       }
       return true;

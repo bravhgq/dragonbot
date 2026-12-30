@@ -476,7 +476,7 @@ async function openVideo(kind,desired=lens,flip=false){
   }catch(e){
     if(!current()){retire(track);return;}
     pendingVideo=null;
-    if(track&&(track===camTrack||slot.sender.track===track)){
+    if(track&&(track===camTrack||slot?.sender?.track===track)){
       stopCamera('画面已停止分享，语音仍在继续');return;
     }
     retire(track);
@@ -643,10 +643,11 @@ function stopReply(){
     lastBreeze=playingId;breeze.close();breeze=null;localAudio=null;
   }
   playingId='';localPending=null;
-  if(wholeBreeze){
-    if(wholeBreeze.node)window.AstraBreeze.stop(ctx,localAudio,[wholeBreeze.node]);
-    wholeBreeze=null;localAudio=null;
+  if(wholeClip?.node){
+    window.AstraBreeze.stop(ctx,localAudio,[wholeClip.node]);
+    localAudio=null;
   }
+  wholeClip=null;
   if(localAudio){
     localAudio.onended=null;
     try{localAudio.stop();localAudio.disconnect();}catch{}
@@ -688,9 +689,9 @@ async function speakLocal(m){
   if(m.topic&&!topics.valid(m.topic)){void action({action:'skipped',id:m.id});return;}
   if(m.end<acceptedEnd&&acceptedEnd>=0){void action({action:'skipped',id:m.id});return;}
   stopReply();playingId=m.id;
-  // Track a Breeze clip through resume, decode and the began acknowledgement.
-  if((m.breeze||localAsr)&&window.AstraBreeze)wholeBreeze={node:null};
-  const valid=()=>own===serial&&playingId===m.id&&mode()==='active';
+  // 重试打开声音时可能复用同一个句子 ID，旧的解码和确认回调不再属于本次播放。
+  const clip=wholeClip={node:null};
+  const valid=()=>own===serial&&wholeClip===clip&&playingId===m.id&&mode()==='active';
   try{
     if(!ctx)throw new Error('no audio');
     if(ctx.state!=='running'){
@@ -707,36 +708,38 @@ async function speakLocal(m){
     }
     const node=ctx.createBufferSource();
     node.buffer=decoded;
-    if(wholeBreeze){
-      localAudio=ctx.createGain();wholeBreeze.node=node;
+    if(window.AstraBreeze?.stop){
+      localAudio=ctx.createGain();clip.node=node;
       node.connect(localAudio);
     }else localAudio=node;
     localAudio.connect(ctx.destination);recorder?.tap(localAudio);observeVoice(localAudio);
     if(localAsr&&micBridge?.talking)duckSpeech(true);
-    node.onended=async()=>{
-      if(!valid())return;
-      node.disconnect();
-      if(wholeBreeze){
-        wholeBreeze.node=null;localAudio.disconnect();localAudio=null;
-        const ack=await began;
-        if(!valid()||!ack?.accepted)return;
-        wholeBreeze=null;
-      }
-      playingId='';localAudio=null;voiceStatus('');topics.finished();
+    // 音频立即播放。只有播完和 began 确认都到达后才上报 played，先到哪一个都可以。
+    let ended=false,accepted=false;
+    function complete(){
+      if(!ended||!accepted||!valid())return;
+      wholeClip=null;playingId='';voiceStatus('');topics.finished();
       actor?.phase('stop');
       void action({action:'played',id:m.id});
+    }
+    node.onended=()=>{
+      if(!valid())return;
+      node.disconnect();
+      if(clip.node)localAudio.disconnect();
+      clip.node=localAudio=null;
+      ended=true;complete();
     };
     node.start();liveCue=null;topics.speaking();subtitles.phrase(m.id,m.zh);voiceStatus('正在说话');
     window.AstraTiming?.scheduled(m,ctx.currentTime,decoded);
     actor?.speak(m);
-    const began=action({action:'began',id:m.id});
-    if(wholeBreeze){
-      const ack=await began;
-      if(valid()&&!ack?.accepted){
-        stopReply();voiceStatus('');
-        void action({action:'skipped',id:m.id});
-      }
+    const ack=await action({action:'began',id:m.id});
+    if(!valid())return;
+    if(!ack?.accepted){
+      stopReply();voiceStatus('');
+      void action({action:'skipped',id:m.id});
+      return;
     }
+    accepted=true;complete();
   }catch{
     if(valid()){
       stopReply();voiceStatus('这句没能播放，请再说一次');
@@ -745,7 +748,7 @@ async function speakLocal(m){
   }
 }
 // Match the worker's minimum playable prefix, including trimmed lead-ins.
-let breeze=null,wholeBreeze=null,lastBreeze='',breezeBuffer=230;
+let breeze=null,wholeClip=null,lastBreeze='',breezeBuffer=230;
 function receiveBreeze(m,own){
   if(!m.id||m.id===lastBreeze)return;
   if(breeze&&playingId===m.id){
@@ -802,7 +805,7 @@ function handleLocal(m,own){
   if(m.timing)window.AstraTiming?.arrived(m.timing.seq);
   if(m.liveTiming)window.AstraTiming?.received?.(m);
   if(m.type==='pcm'){topicBusy=false;receiveBreeze(m,own);return;}
-  if((breeze||wholeBreeze)&&m.type!=='subtitle'&&m.type!=='listening')stopReply();
+  if((breeze||wholeClip)&&m.type!=='subtitle'&&m.type!=='listening')stopReply();
   if(!m.topic)actor?.phase(m.type);
   if(m.type!=='subtitle')topicBusy=!m.topic&&['thinking','rendering','frame'].includes(m.type);
   switch(m.type){
