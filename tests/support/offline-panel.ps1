@@ -237,7 +237,7 @@ try{
         $script:slots[$third.id].menu.ranges.sightActive.decimals -ne 1){throw 'subscription sight menu'}
     $script:worker=$script:slots[$third.id].worker
     if($phone.asrModel -ne 'sensevoice' -or $script:slots[$third.id].menu.engines.qwenAsr -ne $false){throw 'default ASR menu'}
-    if($phone.asrPauseMs -ne 600 -or $phone.senseLanguage -ne 'zh' -or
+    if($phone.asrAutoPause -ne $true -or $phone.asrPauseMs -ne 600 -or $phone.senseLanguage -ne 'zh' -or
         $script:slots[$third.id].menu.ranges.asrPauseMs.unit -ne '毫秒'){throw 'ASR defaults'}
     if($phone.callTiming -ne $false){throw 'timing should be opt-in'}
     Send-FixtureRequest @{type='preference';name='callTiming';value=$true}
@@ -266,7 +266,7 @@ try{
     $isolated=$script:slots[$sub.id]
     if($isolated.report.sightActive -ne 1.2 -or $isolated.report.sightIdle -ne 25.7){throw 'lost sight preferences on restart'}
     if($isolated.report.asrModel -ne 'qwen3-asr-0.6b-int8'){throw 'lost ASR preference on restart'}
-    if($isolated.report.asrPauseMs -ne 420 -or $isolated.report.senseLanguage -ne 'auto'){throw 'lost ASR options on restart'}
+    if($isolated.report.asrAutoPause -ne $false -or $isolated.report.asrPauseMs -ne 420 -or $isolated.report.senseLanguage -ne 'auto'){throw 'lost ASR options on restart'}
     if(!$isolated.report.callTiming){throw 'lost timing preference on restart'}
     if($isolated.report.contextWindow -ne 272000 -or $isolated.report.contextTrigger -ne 223040){throw 'automatic subscription window'}
     if(!$isolated.report.callAvailable -or $isolated.report.webMode -ne 'off' -or

@@ -110,6 +110,17 @@ test('Call settings persist by owner, survive cold starts, and stay out of promp
   assert.equal(hooks.autoPause(),true);
   assert.equal(bot.configure('asrPauseMs',600),'ok');
   assert.equal(hooks.autoPause(),false,'明确设置 600 毫秒也要关闭自动断句');
+  assert.equal(last.asrAutoPause,false);
+  assert.equal(bot.configure('asrAutoPause','true'),'invalid');
+  assert.equal(bot.configure('asrPauseMs',920),'ok');
+  assert.equal(bot.configure('asrAutoPause',true),'ok');
+  assert.equal(last.asrAutoPause,true);
+  bot.disconnect();bot=start('a');
+  assert.equal(hooks.autoPause(),true);
+  assert.equal(bot.configure('asrAutoPause',false),'ok');
+  assert.equal(hooks.autoPause(),false);
+  assert.equal(hooks.callTuning().asrPauseMs,920,'切换不应丢失固定值');
+  assert.equal(bot.configure('asrAutoPause',true),'ok');
   for(const [name,value] of Object.entries(prefs))assert.equal(bot.configure(name,value),'ok');
   assert.deepEqual(hooks.callTuning(),prefs);
   for(const [name,value] of Object.entries(prefs))assert.equal(last[name],value);

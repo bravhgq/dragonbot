@@ -33,6 +33,9 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   // Resolve old auto preferences without saving a permanent pin to this service.
   const defaultCaption=captionModels.find(c=>c.isDefault)?.id??'auto';
   const resolveCaption=id=>!id||id==='auto'?defaultCaption:id;
+  // 旧档案只有手动调整过才存毫秒值。显式开关允许切回自动，并保留上次的固定值。
+  const automaticPause=()=>typeof data?.asrAutoPause==='boolean'?data.asrAutoPause:
+    !acceptsCallOption('asrPauseMs',data?.asrPauseMs);
   function tuning(settings){
     const prefs=callOptions(settings,ttsVoices);
     prefs.captionModel=resolveCaption(prefs.captionModel);
@@ -153,7 +156,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   const allowVoiceWeb=()=>webMode(data)==='auto'&&searchEngine(data)==='exa'&&!!exa&&!!readExa;
   const voice=voiceFactory?.({
     callDefaults:()=>canCall()?callPreferences():{callMode:'live',cameraMode:'off'},
-    callTuning:()=>tuning(canCall()?data:null),autoPause:()=>!acceptsCallOption('asrPauseMs',data?.asrPauseMs),
+    callTuning:()=>tuning(canCall()?data:null),autoPause:automaticPause,
     conversionSettings:()=>canCall()?rvcSelection(data,rvc):null,
     previewVoice:()=>canCall()?effectiveVoice(data,...profiles):undefined,
     recordingDefault:()=>canCall()?recordingMode(data.autoRecord):'off',
@@ -555,7 +558,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       browsePreference:data?.browseEnabled!==false,browseEnabled:!!data&&browsing(data),browsed:data?.browsed??0,browseLimit:outreach.lookups,
       ...(bili&&data?{biliEnabled:biliOptions(data).enabled,biliSharing:biliOptions(data).sharing,biliReplies:biliOptions(data).replies,biliComments:biliOptions(data).comments,biliCount:data.biliLog?.length||0}:{}),
       chatSource:companion.chatSource,callSource:companion.callSource,auxSource:companion.auxSource,localAsr:companion.localAsr,
-      chatModel:chatLabel(companion),callAvailable:!!voice,...callPreferences(),...tuning(data),autoRecord:recordingMode(data?.autoRecord),
+      chatModel:chatLabel(companion),callAvailable:!!voice,...callPreferences(),...tuning(data),asrAutoPause:automaticPause(),autoRecord:recordingMode(data?.autoRecord),
       ...rvcState(),
       ...speech,qqVoice:qqVoiceOn(),qqVoiceCaption:withCaption(),qqVoiceReady:voiceReady(speech),qqVoiceIssue,qqVoicePhase:voiceReplies?.phase??'off',
       voiceChoice:effectiveVoice(data,...profiles),hasSilver:!!silverVoice,hasFrost:!!frostVoice,hasSugar:!!sugarVoice,
@@ -618,7 +621,10 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       next.callMode=value;
     }else if(name==='cameraMode'&&cameraMode(value)===value){
       next.cameraMode=value;
+    }else if(name==='asrAutoPause'&&typeof value==='boolean'){
+      next.asrAutoPause=value;
     }else if(acceptsCallOption(name,value,ttsVoices)){
+      if(name==='asrPauseMs')next.asrAutoPause=false;
       if(name==='captionModel'){
         const valid=companion.localAsr?['auto','off'].includes(value):
           value==='off'?captionModels.some(c=>c.id==='off'):translators.has(value);

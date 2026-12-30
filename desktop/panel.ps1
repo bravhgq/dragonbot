@@ -195,7 +195,7 @@ $script:statNames='handled','bubbles','multiReply','webMode','searches','searchE
 $script:statNames+=@('qqState','chatModel','callAvailable','callMinutes','inviteMinutes','callTiming','sightActive','sightIdle','topicsEnabled','topicIdeas','topicQuiet','topicInterval','topicCooldown','callSound','captionModel','ttsZh','ttsJa')
 $script:rvcStatNames=@('rvcModel','rvcIndex','rvcIndexRate','rvcPitch','rvcReady')
 $script:statNames+=$script:rvcStatNames
-$script:statNames+=@('chatSource','callSource','auxSource','localAsr','asrModel','asrPauseMs','senseLanguage')
+$script:statNames+=@('chatSource','callSource','auxSource','localAsr','asrModel','asrPauseMs','asrAutoPause','senseLanguage')
 $script:statNames+=@('qqVoice','qqVoiceReady','qqVoiceCaption','qqVoiceIssue','qqVoicePhase','qqVoiceLanguage','qqVoiceId','qqTtsJa','qqTtsZh')
 # Keep the usual Windows caption behavior while drawing the header into the title bar.
 function Initialize-PanelChrome {
@@ -383,6 +383,8 @@ function Set-Available {
     foreach($control in $script:preferences){$control.IsEnabled=$canEdit}
     $uiTopicsEnabled.IsEnabled=$canEdit
     $uiCallTiming.IsEnabled=$canEdit
+    $uiAsrAutoPause.IsEnabled=$canEdit -and $script:localAsrCall
+    $uiAsrFixedPauseRow.Visibility=if($uiAsrAutoPause.IsChecked){'Collapsed'}else{'Visible'}
     $uiMemoryTab.IsEnabled=$script:connected -and $script:hasReport
     $uiMemoryImport.IsEnabled=$canEdit
     $uiMemoryExport.IsEnabled=$canEdit
@@ -403,7 +405,7 @@ function Set-Available {
     $uiRefreshRvcText.Text=if($script:pendingUpdate -and $script:pendingName -eq 'refreshRvc'){'刷新中…'}else{'刷新列表'}
     foreach($box in $script:timeInputs){
         $box.IsEnabled=$canEdit -and $script:timeRanges.ContainsKey($box.Tag) -and
-            ($box.Tag -ne 'asrPauseMs' -or $script:localAsrCall) -and
+            ($box.Tag -ne 'asrPauseMs' -or ($script:localAsrCall -and !$uiAsrAutoPause.IsChecked)) -and
             ($box.Tag -notlike 'sight*' -or $script:subscriptionCall -or $script:localAsrCall) -and
             ($box.Tag -notlike 'topic*' -or [bool]$uiTopicsEnabled.IsChecked)
     }
@@ -459,6 +461,7 @@ function Sync-Statistics {
         $uiQQVoiceCaption.IsChecked=$s.qqVoiceCaption -ne $false
         $uiTopicIdeas.IsChecked=[object]::Equals($s.topicIdeas,$true)
         $uiCallTiming.IsChecked=[object]::Equals($s.callTiming,$true)
+        $uiAsrAutoPause.IsChecked=$s.asrAutoPause -ne $false
     }finally{$script:syncPreferenceSwitches=$false}
     $uiBrowse.IsChecked=if($null -eq $s.browsePreference){[bool]$s.browseEnabled}else{[bool]$s.browsePreference}
     $uiWebAuto.IsChecked=$s.webMode -eq 'auto'
@@ -1454,7 +1457,7 @@ function Receive-State($item) {
         elseif($script:pendingName -eq 'cameraMode'){Show-Feedback '镜头设置已保存，下次打开通话邀请时生效'}
         elseif($script:pendingName -eq 'autoRecord'){Show-Feedback '录制设置已保存，下次打开通话邀请时生效'}
         elseif($script:pendingName -in $script:rvcStatNames){Show-Feedback '变声设置已保存，下次新建通话时生效'}
-        elseif($script:pendingName -in @('callMinutes','inviteMinutes','callTiming','sightActive','sightIdle','topicsEnabled','topicIdeas','topicQuiet','topicInterval','topicCooldown','callSound','captionModel','asrModel','asrPauseMs','senseLanguage','ttsZh','ttsJa')){Show-Feedback '通话设置已保存，下次拨打时生效'}
+        elseif($script:pendingName -in @('callMinutes','inviteMinutes','callTiming','sightActive','sightIdle','topicsEnabled','topicIdeas','topicQuiet','topicInterval','topicCooldown','callSound','captionModel','asrModel','asrPauseMs','asrAutoPause','senseLanguage','ttsZh','ttsJa')){Show-Feedback '通话设置已保存，下次拨打时生效'}
         else{Show-Feedback '设置已保存，下一条消息生效'}
         $script:pendingName=''
         $script:pendingValue=$null
@@ -1846,11 +1849,12 @@ function Set-PreferenceSwitch($sender){
         'QQVoiceCaption' {'qqVoiceCaption'}
         'TopicIdeas' {'topicIdeas'}
         'CallTiming' {'callTiming'}
+        'AsrAutoPause' {'asrAutoPause'}
         default {return}
     }
     Send-Preference $name ([bool]$sender.IsChecked)
 }
-foreach($field in @($uiQQVoice,$uiQQVoiceCaption,$uiTopicIdeas,$uiCallTiming)){
+foreach($field in @($uiQQVoice,$uiQQVoiceCaption,$uiTopicIdeas,$uiCallTiming,$uiAsrAutoPause)){
     $field.Add_Checked({param($sender,$e) Set-PreferenceSwitch $sender})
     $field.Add_Unchecked({param($sender,$e) Set-PreferenceSwitch $sender})
 }

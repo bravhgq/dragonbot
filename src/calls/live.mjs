@@ -154,12 +154,13 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
     const waitMs=inviteLifetime??(acceptsCallOption('inviteMinutes',prefs.inviteMinutes)?prefs.inviteMinutes*minutes:invitationMs);
     let rvc;
     try{rvc=conversionSettings();}catch{rvc=null;}
+    const adaptive=localAsr&&(autoPause?.()??(prefs===defaults||!acceptsCallOption('asrPauseMs',prefs.asrPauseMs)));
     return {duration,waitMs,topics:topicPolicy(prefs,duration),checked:new Map(),
       ...(relay?{sightTiming:sightPolicy(prefs)}:{}),
       rvc:rvc?{...rvc}:rvc,
       captionModel:option('captionModel'),callTiming:option('callTiming'),
-      ...(localAsr?{asrModel:option('asrModel'),senseLanguage:option('senseLanguage'),asrPauseMs:option('asrPauseMs'),
-        autoPause:autoPause?.()??(prefs===defaults||!acceptsCallOption('asrPauseMs',prefs.asrPauseMs))}:{}),
+      ...(localAsr?{asrModel:option('asrModel'),senseLanguage:option('senseLanguage'),asrPauseMs:adaptive?defaults.asrPauseMs:option('asrPauseMs'),
+        autoPause:adaptive}:{}),
       defaultSound:relay&&prefs.callSound==='vc'?'native':option('callSound'),
       voices:{zh:prefs.ttsZh??defaults.ttsZh,ja:prefs.ttsJa??defaults.ttsJa}};
   }

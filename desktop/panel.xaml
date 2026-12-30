@@ -1669,6 +1669,17 @@
               </Grid>
               <Grid Margin="0,12,0,0">
                 <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="86"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="自动断句" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Name="AsrAutoPauseHint" Style="{StaticResource Small}" Margin="0,0,12,0"
+                           VerticalAlignment="Center" TextWrapping="Wrap" Text="清晰短句等 360 毫秒，长句或有停顿时等 600 毫秒。"/>
+                <CheckBox Grid.Column="2" Name="AsrAutoPause" Style="{StaticResource Switch}" IsChecked="True"
+                          AutomationProperties.Name="自动断句" AutomationProperties.HelpText="{Binding Text, ElementName=AsrAutoPauseHint}"
+                          ToolTip="关闭后可设固定断句时间。重新开启会保留上次的固定值。"/>
+              </Grid>
+              <Grid Name="AsrFixedPauseRow" Margin="0,12,0,0" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="86"/><ColumnDefinition Width="235"/><ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="断句时间" Style="{StaticResource Label}" VerticalAlignment="Center"/>
