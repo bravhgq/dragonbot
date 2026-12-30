@@ -536,6 +536,26 @@ test('local session accepts only encrypted microphone input, authenticates each 
   assert(f.workers[0].closed);
   assert.deepEqual(f.commits,[[{user:f.asked[0].question,assistant:answer.zh}]]);
 });
+test('长句缺首段、缺中段或上一段识别失败时不将残句交给模型，下句话仍可接通',async t=>{
+  const f=await fixture(t);
+  await f.start();await f.play();
+  f.words.push('我不','今天去海边吗？');
+  assert.equal(await f.hear(2,1),false);
+  assert.equal(await f.hear(3,3,true),true);
+  assert.equal(await f.hear(5,3),false);
+  assert.equal(f.inputs.length,1);
+  const recognize=f.workers[0].recognize;
+  f.workers[0].recognize=async()=>{throw Error('asr');};
+  assert.equal(await f.hear(6,6,true),false);
+  f.workers[0].recognize=recognize;
+  assert.equal(await f.hear(7,6),false);
+  assert.equal(f.asked.length,0);
+  assert.equal(await f.hear(8),true);
+  const result=await f.play();
+  assert.deepEqual(f.asked.map(r=>r.question),['今天去海边吗？']);
+  f.instance.stop();
+  assert.deepEqual(f.commits,[[{user:'今天去海边吗？',assistant:result.zh}]]);
+});
 test('DeepSeek 本地日语通话按邀请固定字幕，原文模式保留内部双语校验和中文记忆',async t=>{
   for(const original of [false,true]){
     const settings={captionModel:original?'off':'auto'};

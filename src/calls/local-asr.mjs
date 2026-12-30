@@ -123,16 +123,21 @@ export function localSession({recognizer,hybrid,sight,remember,signal,onClosed,n
       pcm=await box.openAudio(packet,'mic:'+seq+':'+phrase+':'+Number(more));
       if(!pcm||closed||signal.aborted)return false;
       const end=Math.max(prior+1,now()-start);
-      if(phrase!==group||seq!==last+1||end-prior>23000){
-        draft='';voicedMs=0;group=phrase;begin=Math.max(0,end-Math.round(pcm.length/32));
+      // 每句话从同号首包开始。丢失前段时不能把尾句单独回答或写入记忆。
+      if(seq!==phrase&&(phrase!==group||seq!==last+1||end-prior>23000))return false;
+      if(seq===phrase){
+        draft='';voicedMs=0;begin=Math.max(0,end-Math.round(pcm.length/32));
       }
       last=seq;prior=end;
       // Only the final packet contributes to the latency after speech ends.
       const measure=timing&&!more?{seq,at:performance.now()}:null;
       const duration=audibleDuration(pcm);
+      // 当前分段成功转写后才能接受同句下一段。
+      group=0;
       const words=await recognizer.recognize(pcm);
       if(measure)measure.asrMs=performance.now()-measure.at;
       if(closed||signal.aborted)return false;
+      if(more)group=phrase;
       voicedMs+=duration;
       draft=(draft+words).slice(0,1301);
       if(!more){
