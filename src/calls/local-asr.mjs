@@ -1,4 +1,5 @@
 import {fork} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {statSync} from 'node:fs';
 import {join} from 'node:path';
 import {localRoot} from '../paths.mjs';
@@ -106,17 +107,40 @@ function audibleDuration(pcm){
 export function localSession({recognizer,hybrid,sight,remember,signal,onClosed,now=Date.now,timing=false}){
   let busy=false,closed=false,last=0,group=0,draft='',begin=0,prior=0,voicedMs=0;
   const start=now();
+  let receipt;
   function close(){
     if(closed)return;
-    closed=true;draft='';
+    closed=true;draft='';receipt=null;
     recognizer.close();
     const turns=remember?hybrid.resume():[];
     hybrid.stop();
     onClosed({graceful:true,turns});
   }
-  async function hear({seq,phrase,more,packet},box){
-    if(closed||signal.aborted||busy||!Number.isSafeInteger(seq)||seq<=last||
+  async function hear(data,box){
+    const {seq,phrase,more,packet,retryable}=data;
+    if(closed||signal.aborted||!Number.isSafeInteger(seq)||seq<1||seq<last||
        !Number.isSafeInteger(phrase)||phrase<1||phrase>seq||typeof more!=='boolean')return false;
+    if(retryable!==true){
+      if(busy||seq===last)return false;
+      receipt=null;
+      return transcribe(data,box);
+    }
+    if(typeof packet?.iv!=='string'||packet.iv.length!==16||typeof packet.box!=='string'||
+       !packet.box.length||packet.box.length>4*Math.ceil((maxPcm+16)/3))return false;
+    // 手机可能只丢了确认。仅对同一份加密请求共享一次原结果，不缓存声音或文字。
+    const stamp=createHash('sha256').update(JSON.stringify([seq,phrase,more,packet.iv,packet.box])).digest('hex');
+    if(receipt?.stamp===stamp){
+      const age=now()-receipt.at;
+      if(receipt.reused||age<0||age>6000)return false;
+      receipt.reused=true;
+      return receipt.task;
+    }
+    if(busy||seq===last)return false;
+    const task=transcribe(data,box);
+    receipt={stamp,at:now(),task,reused:false};
+    return task;
+  }
+  async function transcribe({seq,phrase,more,packet},box){
     busy=true;
     let pcm;
     try{

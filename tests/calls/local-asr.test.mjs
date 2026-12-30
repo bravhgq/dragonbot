@@ -536,6 +536,46 @@ test('local session accepts only encrypted microphone input, authenticates each 
   assert(f.workers[0].closed);
   assert.deepEqual(f.commits,[[{user:f.asked[0].question,assistant:answer.zh}]]);
 });
+test('手机重试丢失的确认时，仅相同的加密请求能复用一次原结果，模型和记忆只提交一次',async t=>{
+  const f=await fixture(t);
+  const session=await f.start();
+  assert.equal(session.micRetry,true);await f.play();
+  const first={...await f.packet(1),retryable:true};
+  f.words.push('今天去海边吗？');
+  assert.equal((await f.json('listen',first)).accepted,true);
+  assert.equal((await f.json('listen',{...await f.packet(1),retryable:true})).accepted,false);
+  assert.equal((await f.json('listen',{...first,more:true})).accepted,false);
+  assert.equal((await f.json('listen',{...first,retryable:false})).accepted,false);
+  assert.equal((await f.json('listen',first)).accepted,true);
+  assert.equal((await f.json('listen',first)).accepted,false);
+  const answer=await f.play();
+  assert.equal(f.inputs.length,1);
+  assert.deepEqual(f.asked.map(r=>r.question),['今天去海边吗？']);
+  f.instance.stop();
+  assert.deepEqual(f.commits,[[{user:'今天去海边吗？',assistant:answer.zh}]]);
+});
+
+test('上行补发与识别重叠时共用同一个结果，识别失败、过期和挂断均不补答',async()=>{
+  for(const mode of ['ok','error','expired','closed']){
+    const d=Promise.withResolvers(),ctl=new AbortController();
+    let clock=1000,decoded=0,heard=0;
+    const s=localSession({signal:ctl.signal,now:()=>clock,onClosed(){},
+      recognizer:{recognize(){decoded++;return d.promise;},close(){}},
+      hybrid:{listen(){heard++;},stop(){}}});
+    const box={openAudio:async()=>Buffer.alloc(12000,5)};
+    const data={seq:1,phrase:1,more:false,packet:{iv:'a'.repeat(16),box:'test'},retryable:true};
+    const first=s.hear(data,box);await wait(1);
+    clock+=mode==='expired'?6001:200;
+    const second=s.hear(data,box);
+    if(mode==='closed')s.close();
+    if(mode==='error')d.reject(Error('asr'));else d.resolve('听到了吗');
+    assert.equal(await first,['ok','expired'].includes(mode));
+    assert.equal(await second,mode==='ok');
+    assert.equal(decoded,1);assert.equal(heard,['ok','expired'].includes(mode)?1:0);
+    s.close();
+  }
+});
+
 test('长句缺首段、缺中段或上一段识别失败时不将残句交给模型，下句话仍可接通',async t=>{
   const f=await fixture(t);
   await f.start();await f.play();

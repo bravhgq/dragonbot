@@ -558,7 +558,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       const camera=data.autoCamera===true&&autoCamera&&(relay||/^m=video /m.test(data.sdp))&&settings(c).autoCamera;
       // If RVC failed during Live setup, the answer still carries the
       // negotiated WebRTC track. Let the browser keep this native call.
-      end(res,201,{...(localAsr?{localAsr:true}:{sdp:c.socket.sdp}),remaining:c.duration,...((language||subscription)&&c.box?{pub:c.box.publicKey,realtime:converted||direct}:{}),
+      end(res,201,{...(localAsr?{localAsr:true,micRetry:true}:{sdp:c.socket.sdp}),remaining:c.duration,...((language||subscription)&&c.box?{pub:c.box.publicKey,realtime:converted||direct}:{}),
         ...(c.socket.localGain?{localGain:c.socket.localGain}:{}),
         ...(reactions?{reactions:c.socket.reactions===true}:{}),
         ...(choices?{replyCues:choices.ids}:{}),

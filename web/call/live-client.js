@@ -55,7 +55,7 @@ let cameraSlot,camTrack,camRequest=0,camEpoch=0,lens='user',camBusy='',sharing=f
 let videoSource='',pendingVideo=null,sharePreview;
 let cameraDefault=false,joinWithVideo=false;
 let subscription=false,sightJob,sightTiming,sightHint='',transcriptSeq=0;
-let localAsr=false,micBridge=null,asrPauseMs,autoPause=false;
+let localAsr=false,micBridge=null,micRetry=false,asrPauseMs,autoPause=false;
 let phaseHint='',camProblem='',playingId='';
 let topicClock,micLevel,remoteLevel,topicBusy=false,liveCue=null;
 let converted=false,vcStream=null,vcVoice='',vcOriginal=true,vcAvailable=false,vcLoading=null,vcPub='';
@@ -1037,7 +1037,14 @@ async function post(path,body,limit=9000,cancel){
     }
     if(path==='art'&&r.ok)return r.status===204?null:await r.blob();
     if(path==='avatar'&&r.ok)return await r.arrayBuffer();
-    const data=await r.json().catch(()=>null);
+    // 只对协商过的语音包区分明确拒收和没有收到有效回执。
+    const retryableMic=path==='listen'&&body.retryable===true;
+    const data=await r.json().catch(e=>{
+      if(retryableMic&&e.name==='AbortError')throw e;
+      return null;
+    });
+    if(retryableMic&&(!r.ok||data?.accepted!==true))
+      throw Object.assign(Error('mic packet'),{status:r.status,reason:data?.code,accepted:data?.accepted});
     if(!r.ok||!data)throw Object.assign(new Error('request'),{status:r.status,reason:data?.code});
     return data;
   }catch(e){
@@ -1071,7 +1078,7 @@ function release(){
   const recording=recorder?.end();
   ++serial;pendingRead?.abort();pendingRead=null;
   reactionFeed?.abort();reactionFeed=null;
-  micBridge?.close();micBridge=null;
+  micBridge?.close();micBridge=null;micRetry=false;
   sightJob?.close();sightJob=null;sightHint='';
   vcLoading=null;vcPub='';nativeTrack=null;nativeLevel=0;releaseLevel();
   if(vcStream){vcStream.close();vcStream=null;localAudio=null;}
@@ -1374,13 +1381,30 @@ async function ice(peer){
 async function attachMicrophone(own,stream){
   const valid=()=>own===serial&&mode()==='active'&&!!relayKey&&!muted;
   const bridge=await window.AstraLocalMic(ctx,stream,async(pcm,entry,signal)=>{
-    if(!valid()||signal.aborted)return;
+    const target=control,key=relayKey;
+    const current=()=>valid()&&!signal.aborted&&control===target&&relayKey===key;
+    if(!current())return;
     const iv=crypto.getRandomValues(new Uint8Array(12));
     const tag='mic:'+entry.seq+':'+entry.phrase+':'+Number(entry.more);
-    const encoded=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad(tag)},relayKey,pcm);
-    if(!valid()||signal.aborted)return;
+    const encoded=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad(tag)},key,pcm);
+    if(!current())return;
     const packet={iv:to64(iv),box:to64(encoded)};
-    const result=await post('listen',{control,...entry,packet},16000,signal);
+    // 仅在服务端能识别重复包时补发一次。序号、密文和 IV 都沿用第一次发送的值。
+    const body={control:target,...entry,packet,...(micRetry?{retryable:true}:{})};
+    const send=()=>post('listen',body,16000,signal);
+    const start=Date.now();
+    let result;
+    try{result=await send();}
+    catch(e){
+      if(!current())return;
+      const transient=e.status?[200,408,502,503,504].includes(e.status):['TypeError','NetworkError'].includes(e.name);
+      const expired=()=>{const elapsed=Date.now()-start;return elapsed<0||elapsed>4000;};
+      if(!body.retryable||!transient||e.name==='AbortError'||e.reason==='asr'||e.accepted===false||expired())throw e;
+      await new Promise(resolve=>setTimeout(resolve,140));
+      if(!current())return;
+      if(expired())throw e;
+      result=await send();
+    }
     if(!result?.accepted)throw Error('mic packet');
   },reason=>{
     if(own!==serial)return;
@@ -1506,6 +1530,7 @@ async function dial(fromWake=false){
     if(own!==serial){relayKey=null;return;}
     if(localAsr){
       if(!result.localAsr||result.sdp||!micBridge)throw Error('local audio');
+      micRetry=result.micRetry===true;
       activateCall();
     }else await peer.setRemoteDescription({type:'answer',sdp:result.sdp});
   }catch(e){

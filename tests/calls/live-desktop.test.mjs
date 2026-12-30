@@ -181,6 +181,94 @@ test('a lost warm-up request is not a voice failure, and a recovered request rep
   }
 });
 
+// 运行真实的拨号、加密封包和 HTTP 分支。麦克风、时钟、密码接口和所有响应均为本地模拟。
+async function microphonePage(micRetry,respond,onBackoff){
+  const code=readFileSync(new URL('../../web/call/live-client.js',import.meta.url),'utf8');
+  const script=code.slice(code.indexOf('const curve='),code.indexOf('async function derive('))+
+    code.slice(code.indexOf('async function post('),code.indexOf('function removeHash('))+
+    code.slice(code.indexOf('async function attachMicrophone('),code.indexOf('const isFreeClip='));
+  let clock=10000,phase='ready',send;
+  const cancel=new AbortController(),requests=[],delays=[],tags=[];
+  const advance=ms=>{clock+=ms;};
+  const view={AbortController,btoa,TextEncoder,Date:{now:()=>clock},document:{visibilityState:'visible'},
+    navigator:{mediaDevices:{getUserMedia(){}}},$:()=>({checked:false}),mode:()=>phase,
+    setMode:m=>{phase=m;},activateCall(){phase='active';},sessionFailure:e=>{throw e;},
+    statusLine(){},removeHash(){},newControl:()=>'test-control',callMicrophone:async()=>({getAudioTracks:()=>[{}]}),
+    token:'invite',expiry:Infinity,serial:0,actor:null,recorder:null,cameraDefault:false,localAsr:true,redeemed:false,
+    hybrid:true,converted:false,subscription:false,selection:'zh',warmReady:true,muted:false,pendingRead:null,
+    micRetry:false,micBridge:null,asrPauseMs:600,autoPause:true,derive:async()=>({}),
+    window:{AudioContext:class{async resume(){}},AstraLocalMic:async(ctx,stream,callback)=>{send=callback;return {};}},
+    crypto:{getRandomValues:iv=>iv.fill(tags.length+1),subtle:{
+      async generateKey(){return {};},async exportKey(){return new Uint8Array(65);},
+      async encrypt({additionalData}){tags.push(new TextDecoder().decode(additionalData));return Uint8Array.of(11,tags.length).buffer;}
+    }},
+    clearTimeout(){},setTimeout(fn,ms){
+      if(ms>=10000)return;
+      delays.push(ms);advance(ms);onBackoff?.(view,cancel,advance);fn();
+    },
+    async fetch(path,{body}){
+      if(path==='/api/session')return Response.json({remaining:60000,localAsr:true,micRetry},{status:201});
+      assert.equal(path,'/api/listen');
+      requests.push(body);
+      return respond(requests.length,advance);
+    }};
+  await runInNewContext(script+'\ndial()',view);
+  assert.equal(phase,'active');
+  return {requests,delays,tags,send:()=>send(new ArrayBuffer(8),{seq:7,phrase:6,more:true},cancel.signal)};
+}
+
+test('手机本地识别丢失回执或网关短暂失败时，只补发同一个加密包',async()=>{
+  const delivered=await microphonePage(true,()=>Response.json({accepted:true}));
+  await delivered.send();
+  assert.equal(delivered.requests.length,1);assert.deepEqual(delivered.delays,[]);
+  for(const fail of [()=>{throw TypeError('network');},()=>new Response('<html>'),()=>Response.json({}),
+    ...[408,502,503,504].map(status=>()=>new Response(null,{status}))]){
+    const page=await microphonePage(true,n=>n===1?fail():Response.json({accepted:true}));
+    await page.send();
+    assert.deepEqual(page.delays,[140]);
+    assert.deepEqual(page.tags,['mic:7:6:1']);
+    assert.equal(page.requests.length,2);
+    assert.equal(page.requests[0],page.requests[1]);
+    assert.deepEqual(JSON.parse(page.requests[0]),{control:'test-control',seq:7,phrase:6,more:true,
+      packet:{iv:'AQEBAQEBAQEBAQEB',box:'CwE='},retryable:true});
+  }
+  const lost=await microphonePage(true,()=>{throw TypeError('network');});
+  await assert.rejects(lost.send(),/network/);
+  assert.equal(lost.requests.length,2);assert.deepEqual(lost.delays,[140]);
+});
+
+test('手机未协商重试时保留旧协议，明确拒收、取消、识别失败和慢请求均不重发',async()=>{
+  for(const capability of [undefined,false,1,'true']){
+    const page=await microphonePage(capability,()=>new Response(null,{status:502}));
+    await assert.rejects(page.send());
+    assert.equal(page.requests.length,1);
+    assert(!Object.hasOwn(JSON.parse(page.requests[0]),'retryable'));
+  }
+  for(const fail of [
+    ()=>Response.json({accepted:false}),()=>Response.json({accepted:false},{status:503}),
+    ()=>Response.json({code:'asr'},{status:503}),()=>{throw new DOMException('cancel','AbortError');},
+    ()=>({ok:true,status:200,async json(){throw new DOMException('cancel','AbortError');}}),
+    (_,advance)=>{advance(4001);throw TypeError('network');},
+    ...[400,403,409,410,429,500].map(status=>()=>new Response(null,{status}))
+  ]){
+    const page=await microphonePage(true,fail);
+    await assert.rejects(page.send());
+    assert.equal(page.requests.length,1);assert.deepEqual(page.delays,[]);
+  }
+});
+
+test('手机退避期间静音、挂断、取消、换通话或超过时限后均不再发送旧包',async()=>{
+  const fail=()=>new Response(null,{status:504});
+  for(const cancel of [v=>{v.muted=true;},v=>{v.serial++;},(_,controller)=>controller.abort(),
+    v=>{v.control='next-control';},v=>{v.relayKey={};},v=>v.setMode('ended')]){
+    const page=await microphonePage(true,fail,cancel);
+    await page.send();
+    assert.deepEqual(page.delays,[140]);assert.equal(page.requests.length,1);
+  }
+  const late=await microphonePage(true,fail,(_,controller,advance)=>advance(4000));
+  await assert.rejects(late.send());assert.equal(late.requests.length,1);
+});
+
 test('voice wake in the call client uses microphone only and respects denial and hidden pages',async t=>{
   const code=readFileSync(new URL('../../web/call/live-client.js',import.meta.url),'utf8');
   const clientFunctions=code.slice(code.indexOf('async function ice('),code.indexOf("$('start').onclick="))
