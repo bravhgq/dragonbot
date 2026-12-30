@@ -461,6 +461,17 @@ test('the invitation pins its CPU decoder and timing through check, warm and ans
   }
 });
 
+test('固定时间与自动断句独立保存，发出邀请后切换开关只影响下次拨打',async t=>{
+  for(const [saved,enabled,expected] of [[920,true,600],[600,false,600],[920,false,920]]){
+    let automatic=enabled;
+    const f=await fixture(t,{callTuning:()=>({asrPauseMs:saved}),autoPause:()=>automatic});
+    automatic=!enabled;
+    const result=await f.json('check',{...f.auth,autoPause:!enabled,asrPauseMs:480});
+    assert.equal(!!result.autoPause,enabled);assert.equal(result.asrPauseMs,expected);
+    f.instance.stop();
+  }
+});
+
 test('missing Qwen cannot silently select the installed SenseVoice decoder',async t=>{
   let speakers=0;
   const f=await fixture(t,{prewarm:true,callTuning:()=>({asrModel:qwenAsr}),canRecognize:id=>id===senseAsr,
