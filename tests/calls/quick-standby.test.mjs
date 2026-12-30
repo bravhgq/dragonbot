@@ -17,7 +17,7 @@ function local(port,path,headers={},body){
     req.end(body?JSON.stringify(body):undefined);
   });
 }
-function fixture(t,extra={}){
+function fixture(t,extra={},callOptions={}){
   const ready=Promise.withResolvers(),state={paths:[],stops:0,starts:0,now:20000};
   const verify=async(url,path,proof)=>{
     assert.equal(url,origin);
@@ -33,7 +33,7 @@ function fixture(t,extra={}){
     },verify,...extra});
   const calls=createCalls({key:'test',now:()=>state.now,readContext:()=>({}),available:()=>false,avatar:()=>null,artwork:()=>null,
     provider:async()=>({sdp:'answer',close(){}}),
-    standby,verify,expose:async()=>{throw Error('unexpected connector');}});
+    standby,verify,expose:async()=>{throw Error('unexpected connector');},...callOptions});
   t.after(()=>{standby.set(false);calls.stop();});
   standby.set(true);
   return {calls,state,standby,ready:ready.promise};
@@ -55,15 +55,53 @@ test('待机不返回通话页，邀请使用新的校验、一次性口令和�
   assert.equal(state.stops,1);
   await assert.rejects(local(state.port,'/'));
 });
-test('等待域名时可以挂断，随后离线会撤掉临时监听器',{timeout:4000},async t=>{
+test('临时隧道等待域名时并行预热所选配音，接听页复用同一进程',{timeout:4000},async t=>{
+  const entered=Promise.withResolvers(),release=Promise.withResolvers(),voices=[];
+  const {calls,state}=fixture(t,{verify:()=>{entered.resolve();return release.promise;}},{
+    prewarm:true,available:()=>true,callTuning:()=>({callSound:'ja'}),
+    speech:({language})=>{
+      voices.push(language);
+      return {ready:Promise.resolve({accelerated:true}),close(){}};
+    }
+  });
+  await entered.promise;
+  const pending=calls.invite({preferred:'zh'});
+  const early=voices.slice();
+  release.resolve();
+  const token=new URL(await pending).hash.slice(1);
+  assert.deepEqual(early,['zh']);
+  const warm=await local(state.port,'/api/warm',{},{token,language:'zh',revision:1});
+  assert.equal(warm.code,200);
+  assert.equal(JSON.parse(warm.text).ready,true);
+  assert.deepEqual(voices,['zh']);
+  assert.equal(state.starts,1);
+});
+test('待机线路失败时只释放已启动的本地配音，原声和关闭预热不启动配音',async()=>{
+  for(const [callSound,prewarm,expected] of [['zh',true,1],['native',true,0],['ja',false,0]]){
+    let starts=0,closes=0;
+    const calls=createCalls({prewarm,callTuning:()=>({callSound}),available:()=>true,avatar:()=>null,artwork:()=>null,
+      standby:{take:async()=>{throw Error('tunnel pending');}},
+      speech:()=>{starts++;return {ready:Promise.resolve({}),close(){closes++;}};}});
+    await assert.rejects(calls.invite(),/tunnel/);
+    assert.equal(calls.phase,'idle');
+    assert.equal(starts,expected);
+    assert.equal(closes,expected);
+  }
+});
+test('等待域名时可以挂断，随后离线会撤掉临时监听器和在途预热',{timeout:4000},async t=>{
   const gate=Promise.withResolvers();
+  const warm=Promise.withResolvers();
+  let closed=0;
   const {calls,state,standby}=fixture(t,{verify:async(_url,_path,_proof,signal)=>{
     gate.resolve();await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
-  }});
+  }},{prewarm:true,available:()=>true,speech:()=>({ready:warm.promise,close(){closed++;}})});
   await gate.promise;
   const pending=calls.invite();
   calls.stop();
+  warm.resolve({accelerated:true});
   await assert.rejects(pending,/cancelled/);
+  assert.equal(closed,1);
+  assert.equal(calls.phase,'idle');
   assert.equal((await local(state.port,'/')).code,404);
   standby.set(false);
   await assert.rejects(local(state.port,'/'));

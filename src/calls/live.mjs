@@ -324,7 +324,10 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       language=offered(c,'zh')?'zh':'ja';
     }
     c.preferred=language;
-    if(prewarm&&language&&language!=='native'&&offered(c,language))prepare(c,language);
+    if(!prewarm||!language||language==='native'||!offered(c,language))return;
+    // 跟随配音时 offered 已检查对应识别模型。固定模型缺失时保留声线选项，但不占用显存。
+    if(localAsr&&c.asrModel!=='auto'&&!canRecognize(c.asrModel))return;
+    prepare(c,language);
   }
   async function serve(c,req,res){
     if(!active(c)||!c.origin||req.headers.host!==c.host||
@@ -632,7 +635,12 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       const onExit=()=>{if(active(c)){if(c.fixed)c.phoneIssue='connector';stop('failed');}};
       const launch={signal,duration:c.duration,inviteLifetime:c.waitMs,onExit};
       const handle=(req,res)=>{serve(c,req,res).catch(()=>end(res,400));};
-      const warm=!c.desktop&&!fixed&&standby?await standby.take({...launch,handle}):null;
+      // 临时隧道可能仍在等待域名生效。只提前启动本次邀请原本要预热的本地配音。
+      const useStandby=!c.desktop&&!fixed&&standby;
+      const preferredSound=language??c.defaultSound;
+      const earlyVoice=useStandby&&prewarm&&(localAsr||localLanguages.has(preferredSound));
+      if(earlyVoice)suggest(c,preferredSound);
+      const warm=useStandby?await standby.take({...launch,handle}):null;
       if(signal.aborted){warm?.transport.stop();throw new Error('cancelled');}
       if(warm){
         c.sharedServer=true;
@@ -661,7 +669,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       // Only the bound QQ owner or the local panel can request an invitation.
       // Overlap GPU startup with opening the page or tunnel. A mere GET never
       // starts an API session or extends the original invitation deadline.
-      suggest(c,language??c.defaultSound);
+      if(!earlyVoice)suggest(c,preferredSound);
       const port=server.address().port;
       if(c.desktop){
         c.origin='http://127.0.0.1:'+port;

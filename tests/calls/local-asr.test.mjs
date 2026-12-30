@@ -415,11 +415,18 @@ test('all local ASR providers use the separate encrypted auxiliary channel. No r
 });
 
 test('warm-up reuses one recognizer and cancelling a never-answered link releases it',async t=>{
-  const f=await fixture(t);
+  const speakers=[];
+  const f=await fixture(t,{prewarm:true,canRecognize:id=>id===senseAsr,
+    speech:({language})=>{
+      speakers.push(language);
+      return {ready:Promise.resolve({}),close(){}};
+    }});
+  assert.deepEqual(speakers,['ja']);
   await f.json('check',f.auth);
   assert.equal(f.workers.length,0);
   await f.json('warm',{...f.auth,revision:1,language:'ja'});
   await f.json('warm',{...f.auth,revision:1,language:'ja'});
+  assert.deepEqual(speakers,['ja']);
   assert.equal(f.workers.length,1);
   assert.equal(f.inputs.length,0);
   f.instance.stop();
@@ -455,11 +462,16 @@ test('the invitation pins its CPU decoder and timing through check, warm and ans
 });
 
 test('missing Qwen cannot silently select the installed SenseVoice decoder',async t=>{
-  const f=await fixture(t,{callTuning:()=>({asrModel:qwenAsr}),canRecognize:id=>id===senseAsr});
-  assert.equal((await f.json('check',f.auth)).asrReady,false);
+  let speakers=0;
+  const f=await fixture(t,{prewarm:true,callTuning:()=>({asrModel:qwenAsr}),canRecognize:id=>id===senseAsr,
+    speech:()=>{speakers++;return {ready:Promise.resolve({}),close(){}};}});
+  const check=await f.json('check',f.auth);
+  assert.equal(check.asrReady,false);
+  assert(check.hybrid&&!check.chinese);
   assert.equal((await f.post('warm',{...f.auth,language:'ja'})).status,503);
   assert.equal((await f.post('session',f.request)).status,503);
   assert.equal(f.workers.length,0);
+  assert.equal(speakers,0);
 });
 
 test('a missing ASR component or TTS engine cannot route a local call to Live or an API',async t=>{
