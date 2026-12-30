@@ -22,6 +22,14 @@ function scratch(t){
 const put=(file,bytes='data')=>{mkdirSync(dirname(file),{recursive:true});writeFileSync(file,bytes);};
 const answers=(...lines)=>menu(async()=>lines.shift()??null);
 
+// 隔离安装器的中文菜单和进度输出，避免触发 Node 22 测试进程的输出分帧问题（nodejs/node#65934）。
+const logs=new WeakMap();
+test.beforeEach(t=>{
+  const lines=[];
+  logs.set(t,lines);
+  t.mock.method(console,'log',(...args)=>lines.push(args.join(' ')));
+});
+
 test('直接回车和 --default 无需路径，自动安装两位形象及 SenseVoice，跳过 TTS 和 Qwen',async()=>{
   const keys=['memory','preview','phone','ffmpeg','silver','asr','whale'];
   for(const plan of [await answers(''),await answers('D'),parseArgs(['--default'])]){
@@ -79,8 +87,7 @@ test('菜单 1–4 与 1234 选择相同的四个模型，5–11 对应默认组
   assert.deepEqual([...(await answers('D 1234','Y')).selected.keys()],[...standard,...models]);
 });
 test('离线自检只接受独立菜单命令，中文和日语的原安装参数不变',async t=>{
-  const lines=[];
-  t.mock.method(console,'log',s=>lines.push(s));
+  const lines=logs.get(t);
   assert.deepEqual(await answers('  zH '),{benchVoice:'zh'});
   assert.deepEqual(await answers('M','4','D JA','jA'),{benchVoice:'ja'});
   for(const command of ['D ZH','JA,1','ZH JA','zh、B'])assert.throws(()=>menuChoice(command),/单独输入/);
@@ -126,8 +133,7 @@ test('旧版参数提示迁移，菜单和命令行都不会误装其他引擎',
   for(const args of [['--zh'],['--default','--zh','--ja'],['--source','offline','--zh']])
     assert.throws(()=>parseArgs(args),/--zh 已停用.*--breeze.*--ja/);
   assert.throws(()=>menuChoice('D 123'),/编号已调整/);
-  const lines=[];
-  t.mock.method(console,'log',(...args)=>lines.push(args.join(' ')));
+  const lines=logs.get(t);
   const plan=await answers('D 1234','Y');
   assert.equal(plan.selected.has('zh'),false);
   const int4Line=lines.findIndex(s=>/1 +中文配音.*INT4.*8 GB 及以下推荐 INT4/.test(s));
@@ -193,11 +199,14 @@ test('命令行拒绝不完整或未知选项，不把路径当命令',()=>{
   for(const args of [['--check','--zh'],['--basic','--ja'],['--rvc'],['--silver','a'],['--rvc','--ja'],['--all'],['--ja','--ja'],['--default','--default']])
     assert.throws(()=>parseArgs(args));
 });
-test('一项安装失败不会吞掉错误或阻止后一项',async()=>{
+test('一项安装失败不会吞掉错误或阻止后一项',async t=>{
+  const errors=[];
+  t.mock.method(console,'error',s=>errors.push(s));
   const results=await applyOptions(menuChoice('5 6').selected,{},async key=>{
     if(key==='memory')throw Error('网络中断');
     return '预览可用';
   });
+  assert.match(errors.join('\n'),/向量记忆 未完成 · 网络中断/);
   assert.deepEqual(results.map(r=>[r.key,r.ok,r.detail]),[['memory',false,'网络中断'],['preview',true,'预览可用']]);
 });
 test('下载中断只留临时文件，重试续传，成功后校验复用',async t=>{
