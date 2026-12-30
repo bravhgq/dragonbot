@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {existsSync,linkSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {join,dirname,resolve,relative} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -76,6 +77,50 @@ test('菜单 1–4 与 1234 选择相同的四个模型，5–11 对应默认组
   assert.deepEqual([...(await answers('1234','Y')).selected.keys()],models);
   assert.deepEqual([...(await answers('1234','')).selected.keys()],['qwen-asr']);
   assert.deepEqual([...(await answers('D 1234','Y')).selected.keys()],[...standard,...models]);
+});
+test('离线自检只接受独立菜单命令，中文和日语的原安装参数不变',async t=>{
+  const lines=[];
+  t.mock.method(console,'log',s=>lines.push(s));
+  assert.deepEqual(await answers('  zH '),{benchVoice:'zh'});
+  assert.deepEqual(await answers('M','4','D JA','jA'),{benchVoice:'ja'});
+  for(const command of ['D ZH','JA,1','ZH JA','zh、B'])assert.throws(()=>menuChoice(command),/单独输入/);
+  for(const command of ['ZH','JA'])assert.throws(()=>parseArgs([command]));
+  assert.throws(()=>parseArgs(['--zh']),/已停用/);
+  assert.deepEqual([...parseArgs(['--ja']).selected],[['ja',[]]]);
+  const shown=lines.join('\n');
+  assert.match(shown,/离线自检.*不安装.*不产生 API 费用/);
+  assert.match(shown,/ZH.*中文配音和识别.*JA.*日语配音和识别/);
+  assert.match(shown,/需已安装.*中文 1 或 2.*日语 3.*本地识别.*10 或 4/);
+});
+test('自检复用当前 Node，无 npm 也可调用独立脚本，保留失败和中止状态',{
+  skip:process.platform!=='win32'||process.arch!=='x64'
+},t=>{
+  // 只放入菜单依赖，若提前加载会读取个人配置的安装器，测试就会失败。
+  const root=scratch(t),local=join(root,'local');
+  for(const file of ['scripts/setup.mjs','scripts/setup/components.mjs','scripts/setup/files.mjs','scripts/setup/models.json',
+    'scripts/setup/npm.mjs','scripts/setup/progress.mjs','scripts/setup/sources.mjs','src/paths.mjs','src/calls/local-asr.mjs']){
+    put(join(root,file),readFileSync(new URL('../../'+file,import.meta.url)));
+  }
+  put(join(root,'scripts','bench-voice.mjs'),`
+    import assert from 'node:assert/strict';
+    assert.equal(process.execPath,process.env.EXPECT_NODE);
+    assert.equal(process.env.OPENAI_API_KEY,undefined);
+    console.log('自检参数 '+process.argv.slice(2).join(' '));
+    process.exitCode=Number(process.env.TEST_EXIT);
+  `);
+  for(const [command,code] of [['ZH',0],['ja',1],['JA',130]]){
+    const result=spawnSync(process.execPath,[join(root,'scripts','setup.mjs'),'--menu'],{
+      cwd:root,input:command+'\n',windowsHide:true,encoding:'utf8',timeout:10000,
+      env:{SystemRoot:process.env.SystemRoot,PATH:'',TEMP:root,TMP:root,LOCALAPPDATA:root,ASTRA_QQ_LOCAL:local,
+        DRAGONBOT_SOURCE:'offline',EXPECT_NODE:process.execPath,OPENAI_API_KEY:'fake',TEST_EXIT:String(code)}
+    });
+    assert.equal(result.status,code,result.error?.message??result.stderr);
+    assert.equal(result.stderr,'');
+    assert.match(result.stdout,/冷启动.*加载模型.*Ctrl\+C/);
+    assert.ok(result.stdout.includes('自检参数 --'+command.toLowerCase()+' --asr'));
+    assert.doesNotMatch(result.stdout,/配置基础环境|检查安装结果/);
+    assert.equal(existsSync(local),false);
+  }
 });
 test('旧版参数提示迁移，菜单和命令行都不会误装其他引擎',async t=>{
   for(const args of [['--zh'],['--default','--zh','--ja'],['--source','offline','--zh']])

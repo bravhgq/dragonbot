@@ -5,9 +5,6 @@ import {ffmpegSha256,projectRoot,tunnelSha256} from '../../src/paths.mjs';
 import {download,ensureDir,matches,run,save,unpack} from './files.mjs';
 import {installDeps,localPackage} from './npm.mjs';
 import {sourceMode} from './sources.mjs';
-import {linkBreeze} from './breeze.mjs';
-import {linkRvc} from './rvc.mjs';
-import {installTts} from './tts.mjs';
 
 export const components={
   memory:'向量记忆 · BGE，使用 CPU',
@@ -102,9 +99,17 @@ export async function installComponent(name,values,{local,npm,repair}){
         url:'https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe'});
       return '已安装，未开启隧道';
     case 'ffmpeg':return portableFfmpeg(local);
-    case 'ja':return installTts(local,name);
-    case 'breeze':case 'breeze-int4':return values.length?linkBreeze(local,values[0],name):installTts(local,name);
+    // 这些安装器会间接读取个人语音配置，进入菜单或做离线自检时不要加载。
+    case 'ja':case 'breeze':case 'breeze-int4': {
+      if(name!=='ja'&&values.length){
+        const {linkBreeze}=await import('./breeze.mjs');
+        return linkBreeze(local,values[0],name);
+      }
+      const {installTts}=await import('./tts.mjs');
+      return installTts(local,name);
+    }
     case 'rvc': {
+      const {linkRvc}=await import('./rvc.mjs');
       const {models,indices}=linkRvc(local,values[0]);
       return models.length+' 个模型、'+indices.length+' 个索引。可在通话设置里切换';
     }

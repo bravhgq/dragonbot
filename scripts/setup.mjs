@@ -97,12 +97,14 @@ export function menuChoice(line){
   const text=line.trim().toLowerCase();
   if(text==='q')return {cancel:true};
   if(text==='c')return {check:true};
+  if(text==='zh'||text==='ja')return {benchVoice:text};
   if(!text)return parseArgs(['--default']);
   if(text==='0')return parseArgs(['--basic']);
   const entries=text.split(/[\s,，、]+/).filter(Boolean).flatMap(k=>k==='1234'?[...k]:[k]);
   const selected=new Map(),localPaths=new Set();
   for(const k of new Set(entries)){
     if(k==='d')continue;
+    if(k==='zh'||k==='ja')throw Error('语音自检请单独输入 ZH 或 JA。');
     if(k==='123')throw Error('可选模型编号已调整，请输入 1234 全选，或按新菜单选择。');
     const path=Object.hasOwn(manual,k);
     const key=path?manual[k]:/^[1-9]\d*$/.test(k)&&numbered[Number(k)-1];
@@ -134,6 +136,9 @@ export async function menu(ask,initial=sourceMode()){
   console.log('\n使用已有文件');
   const labels={'breeze-int4':'连接已有 Breeze TTS 2 INT4 目录',breeze:'连接已有 Breeze TTS 2 原版目录',silver:'从已有角色和 Studio 目录安装银龙'};
   for(const [letter,key] of Object.entries(manual))console.log('   '+letter.toUpperCase()+'  '+(labels[key]??components[key]));
+  console.log('\n离线自检（单独输入，不安装组件，不读取个人配置，不产生 API 费用）');
+  console.log('  ZH  中文配音和识别      JA  日语配音和识别');
+  console.log('需已安装对应配音（中文 1 或 2，日语 3）和本地识别（10 或 4）。');
   console.log('\n   0  只装基础环境      C  只检查      Q  退出');
   console.log('本地识别使用 CPU。自动安装本地配音需要 NVIDIA 显卡和支持 CUDA 13 的驱动。');
   console.log('安装器不收集密钥，不绑定 QQ，不启动通话。');
@@ -218,6 +223,17 @@ async function main(){
   const mode=plan.source??sourceMode();
   if(plan.menu)plan=await promptPlan(mode);
   if(plan.cancel){console.log('已退出。');return;}
+  if(plan.benchVoice){
+    console.log('\n正在自检，冷启动需要加载模型，请稍候。按 Ctrl+C 中止。');
+    // 复用当前 Node，另起进程让自检脚本在加载语音模块前隔离配置。
+    try{
+      run(process.execPath,[join(projectRoot,'scripts','bench-voice.mjs'),'--'+plan.benchVoice,'--asr'],{label:'语音自检'});
+    }catch(error){
+      if(!Number.isInteger(error.exitCode))throw error;
+      process.exitCode=error.exitCode;
+    }
+    return;
+  }
   const local=join(projectRoot,'local');
   const doctor=()=>run(process.execPath,[join(projectRoot,'scripts','doctor.mjs'),...(plan.check?[]:['--compact'])],
     {env:{...process.env,ASTRA_QQ_LOCAL:local},label:'环境检查，请根据上面的缺少项处理'});
