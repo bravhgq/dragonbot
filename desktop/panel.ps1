@@ -384,7 +384,7 @@ function Set-Available {
     $uiTopicsEnabled.IsEnabled=$canEdit
     $uiCallTiming.IsEnabled=$canEdit
     $uiAsrAutoPause.IsEnabled=$canEdit -and $script:localAsrCall
-    $uiAsrFixedPauseRow.Visibility=if($uiAsrAutoPause.IsChecked){'Collapsed'}else{'Visible'}
+    $uiAsrFixedPauseRow.Visibility=if(!$script:localAsrCall -or $uiAsrAutoPause.IsChecked){'Collapsed'}else{'Visible'}
     $uiMemoryTab.IsEnabled=$script:connected -and $script:hasReport
     $uiMemoryImport.IsEnabled=$canEdit
     $uiMemoryExport.IsEnabled=$canEdit
@@ -461,7 +461,8 @@ function Sync-Statistics {
         $uiQQVoiceCaption.IsChecked=$s.qqVoiceCaption -ne $false
         $uiTopicIdeas.IsChecked=[object]::Equals($s.topicIdeas,$true)
         $uiCallTiming.IsChecked=[object]::Equals($s.callTiming,$true)
-        $uiAsrAutoPause.IsChecked=$s.asrAutoPause -ne $false
+        # 固定时间可能先收到保存回执，回显时保留随后切换的断句模式。
+        $uiAsrAutoPause.IsChecked=(Get-EditorValue 'asrAutoPause') -ne $false
     }finally{$script:syncPreferenceSwitches=$false}
     $uiBrowse.IsChecked=if($null -eq $s.browsePreference){[bool]$s.browseEnabled}else{[bool]$s.browsePreference}
     $uiWebAuto.IsChecked=$s.webMode -eq 'auto'
@@ -1853,6 +1854,7 @@ function Set-PreferenceSwitch($sender){
         default {return}
     }
     Send-Preference $name ([bool]$sender.IsChecked)
+    if($name -eq 'asrAutoPause' -and $script:queuedPreferences.Contains($name)){Set-Available}
 }
 foreach($field in @($uiQQVoice,$uiQQVoiceCaption,$uiTopicIdeas,$uiCallTiming,$uiAsrAutoPause)){
     $field.Add_Checked({param($sender,$e) Set-PreferenceSwitch $sender})

@@ -499,7 +499,7 @@ foreach($node in ([xml]$markup).SelectNodes('//*[@Name]')){
 $tokens=$problems=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'desktop/panel.ps1').Path,[ref]$tokens,[ref]$problems)
 if($problems){throw $problems[0].Message}
-$helpers='Add-CallChoice','Set-CallChoices','Set-RvcChoices','Sync-CallOptions','Get-EditorValue','Send-Preference','Reset-PendingPreferences','Save-CallNumber'
+$helpers='Add-CallChoice','Set-CallChoices','Set-RvcChoices','Sync-CallOptions','Get-EditorValue','Send-Preference','Reset-PendingPreferences','Set-Available'
 foreach($part in $ast.EndBlock.Statements){
     if(($part -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $part.Name -in $helpers) -or
        ($part -is [System.Management.Automation.Language.AssignmentStatementAst] -and $part.Left.Extent.Text -in '$script:rvcPickers','$script:allCallPickers','$script:timeInputs','$script:rvcInputs','$script:numberInputs') -or
@@ -507,7 +507,11 @@ foreach($part in $ast.EndBlock.Statements){
         . ([scriptblock]::Create($part.Extent.Text))
     }
 }
-function Set-Available {}
+function Get-Companion {return @{chatSource='api'}}
+function Update-QQControls {}
+function Update-LiveButtons {}
+function Update-BiliButtons {}
+function Restore-Editing {Reset-PendingPreferences;Set-Available}
 function Show-Feedback {}
 function Update-RvcHint {}
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Resolve-Path 'desktop/call-center.ps1').Path)))
@@ -520,8 +524,10 @@ function Flush-Ui {
 }
 $script:worker=@{StandardInput=[IO.StringWriter]::new()}
 $script:connected=$script:hasReport=$true
+$script:state='local'
 $script:stats=@{captionModel='auto';topicsEnabled=$false;ttsJa='iro'}
 $script:queuedPreferences=@{}
+$script:rvcRanges=@{}
 $menu=@{captionModels=('${JSON.stringify(captionMenu({protocol:'openai',model:'gpt-6-luna'}))}'|ConvertFrom-Json);voices=@(@{id='iro';name='Iro';language='ja';sha256=('a'*64)})}
 Set-CallChoices $menu
 Flush-Ui
@@ -536,7 +542,7 @@ if(!$uiCaptionModelHint.Text -or $uiCaptionModelHint.Text -ne $uiCaptionModel.Se
 [void]$script:worker.StandardInput.GetStringBuilder().Clear()
 Set-CallChoices $menu
 if($uiCaptionModel.SelectedItem.Tag -ne $command.value){throw 'pending selection reset'}
-Reset-PendingPreferences
+Restore-Editing
 $script:stats.captionModel=$command.value
 Sync-CallOptions
 if($uiCaptionModel.SelectedItem.Tag -cne 'gpt-6.1-terra' -or (Get-CallVoiceName 'ttsJa') -ne 'Iro'){throw 'wrong restored translator or voice'}
@@ -552,7 +558,7 @@ Flush-Ui
 $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
 if($command.name -cne 'captionModel' -or $command.value -cne 'off' -or $uiCaptionModelHint.Text -notmatch '原文'){throw '未关闭翻译'}
 [void]$script:worker.StandardInput.GetStringBuilder().Clear()
-Reset-PendingPreferences
+Restore-Editing
 $script:stats.captionModel='off'
 Sync-CallOptions
 if($uiCaptionModel.SelectedItem.Tag -cne 'off' -or (Get-CallVoiceName 'ttsJa') -ne 'Iro'){throw '未保留原文选择或声线'}
@@ -565,10 +571,9 @@ Flush-Ui
 $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
 if($command.name -ne 'captionModel' -or $command.value -cne 'subscription:sub-lite' -or $uiCaptionModel.Items.Count -ne 3){throw 'replacement selection'}
 [void]$script:worker.StandardInput.GetStringBuilder().Clear()
-Reset-PendingPreferences
+Restore-Editing
 $script:stats.captionModel=$command.value
 $script:localAsrCall=$true
-$script:rvcRanges=@{}
 $menu.ranges=@{asrPauseMs=@{min=100;max=5000;unit='毫秒'}}
 $menu.engines=@{asr=$true;qwenAsr=$false}
 Set-CallChoices $menu
@@ -589,7 +594,7 @@ foreach($value in 'off','auto'){
     $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
     if($command.name -ne 'captionModel' -or $command.value -cne $value){throw 'local caption preference'}
     [void]$script:worker.StandardInput.GetStringBuilder().Clear()
-    Reset-PendingPreferences
+    Restore-Editing
     $script:stats.captionModel=$value
     Set-CallChoices $menu
     if($uiCaptionModel.SelectedItem.Tag -cne $value -or $script:worker.StandardInput.ToString()){throw 'local caption reset'}
@@ -599,25 +604,12 @@ if($uiAsrModel.Items.Count -ne 3 -or $uiAsrModel.SelectedItem.Tag -ne 'sensevoic
 [void]$uiAsrPauseMs.ApplyTemplate()
 if($uiAsrPauseMs.Text -ne '600' -or $uiAsrPauseMs.Template.FindName('Unit',$uiAsrPauseMs).Text -ne '毫秒' -or
     $uiSenseLanguage.SelectedItem.Tag -ne 'zh'){throw 'default local ASR controls'}
-foreach($bad in '99','5001','500.5','300ms',''){
-    $uiAsrPauseMs.Text=$bad
-    Save-CallNumber $uiAsrPauseMs
-    if($script:worker.StandardInput.ToString() -or $uiAsrPauseMs.Text -ne '600'){throw 'bad pause accepted'}
-}
-foreach($ms in 100,5000,601){
-    $uiAsrPauseMs.Text=[string]$ms
-    Save-CallNumber $uiAsrPauseMs
-    $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
-    if($command.name -cne 'asrPauseMs' -or $command.value -ne $ms -or $command.value -is [string]){throw 'wrong pause sent'}
-    [void]$script:worker.StandardInput.GetStringBuilder().Clear()
-    Reset-PendingPreferences
-    $script:stats.asrPauseMs=$ms
-}
+$script:stats.asrPauseMs=601
 $uiSenseLanguage.SelectedIndex=1
 $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
 if($command.name -cne 'senseLanguage' -or $command.value -cne 'auto'){throw 'wrong SenseVoice language sent'}
 [void]$script:worker.StandardInput.GetStringBuilder().Clear()
-Reset-PendingPreferences
+Restore-Editing
 $script:stats.senseLanguage='auto'
 $menu.engines.qwenAsr=$true
 Set-CallChoices $menu
@@ -626,7 +618,7 @@ Flush-Ui
 $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
 if($command.name -cne 'asrModel' -or $command.value -cne 'auto' -or $uiAsrModelHint.Text -notmatch 'SenseVoice.*Qwen3-ASR'){throw 'ASR follow voice'}
 [void]$script:worker.StandardInput.GetStringBuilder().Clear()
-Reset-PendingPreferences
+Restore-Editing
 $script:stats.asrModel='auto'
 Set-CallChoices $menu
 if($uiAsrModel.SelectedItem.Tag -ne 'auto'){throw 'lost ASR follow voice'}
@@ -638,7 +630,7 @@ if($command.type -cne 'preference' -or $command.name -cne 'asrModel' -or $comman
 [void]$script:worker.StandardInput.GetStringBuilder().Clear()
 Set-CallChoices $menu
 if($uiAsrModel.SelectedItem.Tag -ne $command.value){throw 'pending ASR reset'}
-Reset-PendingPreferences
+Restore-Editing
 $script:stats.asrModel=$command.value
 $menu.engines.qwenAsr=$false
 Set-CallChoices $menu
@@ -649,7 +641,7 @@ $uiAsrModel.SelectedIndex=0
 $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
 if($command.name -cne 'asrModel' -or $command.value -cne 'sensevoice'){throw 'cannot switch back to SenseVoice'}
 [void]$script:worker.StandardInput.GetStringBuilder().Clear()
-Reset-PendingPreferences
+Restore-Editing
 $script:stats.asrModel='sensevoice'
 Sync-CallOptions
 if($uiSenseLanguage.SelectedItem.Tag -ne 'auto' -or $uiAsrPauseMs.Text -ne '601'){throw 'lost ASR settings'}
@@ -663,4 +655,136 @@ Write-Output 'captions-ok'
     const out=spawnSync('powershell.exe',['-NoProfile','-NoLogo','-NonInteractive','-STA','-EncodedCommand',Buffer.from(check,'utf16le').toString('base64')],
       {cwd:projectRoot,windowsHide:true,timeout:25000,encoding:'utf8'});
     assert.equal(out.status,0,out.stderr);assert.match(out.stdout,/captions-ok/);
+  });
+
+test('WPF 自动断句开关和固定时间编辑按顺序保存，刷新与失败回滚不误发偏好',
+  {skip:process.platform!=='win32'},()=>{
+    const check=String.raw`
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName PresentationFramework
+$markup=[IO.File]::ReadAllText((Resolve-Path 'desktop/panel.xaml').Path)
+$window=[Windows.Markup.XamlReader]::Parse($markup)
+foreach($node in ([xml]$markup).SelectNodes('//*[@Name]')){
+    $name=$node.GetAttribute('Name')
+    Set-Variable -Name "ui$name" -Value $window.FindName($name)
+}
+# 加载实际保存事件、状态回显与可用性逻辑，不打开窗口或启动后台进程。
+$tokens=$problems=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'desktop/panel.ps1').Path,[ref]$tokens,[ref]$problems)
+if($problems){throw $problems[0].Message}
+$helpers='Set-Available','Sync-Statistics','Sync-CallOptions','Receive-State','Set-PreferenceSwitch','Save-CallNumber',
+    'Format-Count','Get-EditorValue','Send-Preference','Reset-PendingPreferences','Reject-Update'
+foreach($part in $ast.EndBlock.Statements){
+    $line=$part.Extent.Text
+    if(($part -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $part.Name -in $helpers) -or
+       $line -match '^\$script:(queuedPreferences|timeInputs|rvcInputs|rvcRanges|numberInputs|statNames|rvcStatNames|working)\+?=' -or
+       ($part -is [System.Management.Automation.Language.ForEachStatementAst] -and
+         ($line.Contains('Add_LostKeyboardFocus') -or $line.Contains('Set-PreferenceSwitch')))){
+        . ([scriptblock]::Create($line))
+    }
+}
+function Get-Companion {return @{chatSource='deepseek'}}
+function Update-QQControls {}
+function Update-LiveButtons {}
+function Update-BiliButtons {}
+function Update-Meter {}
+function Update-RvcHint {}
+function Get-NativeName {}
+function Sync-NativePicker {}
+function Get-CallVoiceName {}
+function Sync-QQVoicePicker {}
+function Update-QQVoiceHint {}
+function Write-State {}
+function Show-Feedback {}
+$script:worker=@{StandardInput=[IO.StringWriter]::new()}
+$script:connected=$script:localAsrCall=$true
+$script:state='local'
+$script:timeRanges=@{asrPauseMs=('${JSON.stringify(callRanges.asrPauseMs)}'|ConvertFrom-Json)}
+function Receive-PauseReport([bool]$auto,[int]$ms){
+    Receive-State @{type='preferences';calls=0;asrAutoPause=$auto;asrPauseMs=$ms;topicsEnabled=$false}
+}
+function Confirm-Preference($name,$value){
+    $line=$script:worker.StandardInput.ToString().Trim()
+    [void]$script:worker.StandardInput.GetStringBuilder().Clear()
+    if(!$line -or $line.Contains([char]10)){throw "expected one command for $name"}
+    $command=ConvertFrom-Json $line
+    if($command.type -cne 'preference' -or $command.name -cne $name -or
+        $command.value.GetType() -ne $value.GetType() -or $command.value -ne $value){throw "wrong preference $line"}
+}
+function Edit-Pause([string]$value){
+    $uiAsrPauseMs.Text=$value
+    $evt=[Windows.Input.KeyboardFocusChangedEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,0,$uiAsrPauseMs,$uiAsrAutoPause)
+    $evt.RoutedEvent=[Windows.Input.Keyboard]::LostKeyboardFocusEvent
+    $uiAsrPauseMs.RaiseEvent($evt)
+}
+function Assert-Pause([bool]$auto,[bool]$editable,[string]$ms){
+    $row=if($auto -or !$script:localAsrCall){'Collapsed'}else{'Visible'}
+    if($uiAsrAutoPause.IsChecked -ne $auto -or $uiAsrFixedPauseRow.Visibility -ne $row -or
+       $uiAsrPauseMs.IsEnabled -ne $editable -or $uiAsrPauseMs.Text -ne $ms){throw "wrong pause state at $step"}
+    if($script:worker.StandardInput.ToString()){throw "unexpected write at $step"}
+}
+$step='initial'
+Receive-PauseReport $true 600
+Assert-Pause $true $false 600
+if(!$uiAsrAutoPause.IsEnabled){throw 'automatic switch disabled'}
+Edit-Pause 400
+Assert-Pause $true $false 600
+$step='switch off'
+$uiAsrAutoPause.IsChecked=$false
+Confirm-Preference 'asrAutoPause' $false
+Assert-Pause $false $false 600
+$step='refresh while saving'
+Sync-Statistics
+Set-Available
+Assert-Pause $false $false 600
+Receive-PauseReport $false 600
+Assert-Pause $false $true 600
+foreach($bad in '99','5001','500.5','300ms',''){
+    $step="reject '$bad'"
+    Edit-Pause $bad
+    Assert-Pause $false $true 600
+}
+foreach($ms in 100,5000,601){
+    $step="save $ms"
+    Edit-Pause $ms
+    Confirm-Preference 'asrPauseMs' $ms
+    Receive-PauseReport $false $ms
+    Assert-Pause $false $true $ms
+}
+$step='edit'
+Edit-Pause 450
+Confirm-Preference 'asrPauseMs' 450
+$step='queue automatic while saving number'
+$uiAsrAutoPause.IsChecked=$true
+Assert-Pause $true $false 450
+Receive-PauseReport $false 450
+Confirm-Preference 'asrAutoPause' $true
+Assert-Pause $true $false 450
+Receive-PauseReport $true 450
+Assert-Pause $true $false 450
+$step='restore fixed'
+$uiAsrAutoPause.IsChecked=$false
+Confirm-Preference 'asrAutoPause' $false
+Receive-PauseReport $false 450
+Assert-Pause $false $true 450
+$step='rollback'
+$uiAsrAutoPause.IsChecked=$true
+Confirm-Preference 'asrAutoPause' $true
+Receive-State @{type='preferenceError';reason='storage'}
+Assert-Pause $false $true 450
+$step='change route'
+$script:localAsrCall=$false
+Set-Available
+if($uiAsrAutoPause.IsEnabled){throw 'non-local switch enabled'}
+Assert-Pause $false $false 450
+$step='new companion'
+$script:localAsrCall=$true
+Receive-State @{type='preferences';calls=0;topicsEnabled=$false}
+Assert-Pause $true $false 600
+$window.Close()
+Write-Output 'pause-ok'
+`;
+    const out=spawnSync('powershell.exe',['-NoProfile','-NoLogo','-NonInteractive','-STA','-EncodedCommand',Buffer.from(check,'utf16le').toString('base64')],
+      {cwd:projectRoot,windowsHide:true,timeout:25000,encoding:'utf8'});
+    assert.equal(out.status,0,out.stderr);assert.match(out.stdout,/pause-ok/);
   });
