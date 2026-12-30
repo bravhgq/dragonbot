@@ -200,7 +200,16 @@ test('普通聊天不等正在识别的旧图，画面提问只使用新图或�
   assert.equal(input.length,6);
 });
 
-test('中日混合通话识别日语看图、读字与手势提问，普通意见和偏好问题不带画面',async t=>{
+for(const [name,visual,ordinary] of [
+  ['中日混合通话识别日语看图、读字与手势提问，普通意见和偏好问题不带画面',
+    ['これ何色？','これ何？','それは何ですか？','右上に何て書いてある？','今何本指を立ててる？','你看看我。'],
+    ['你怎么看我的想法？','你如何看我刚才的建议？','何色が好き？','これ何時まで？']],
+  ['镜头开启时区分穿搭、手势和抽象意见，区分日语读字和回忆或撰写邮件',
+    ['你怎么看我这身穿搭？','你怎么看我现在比的这个手势？','你如何看我这套衣服？','你怎么看我的发型？',
+      'なんて書いてあるの？','何と書かれていますか？','画面のメールに何て書いてある？'],
+    ['你怎么看我这个建议？','你怎么看我把穿搭当职业的想法？','昨日のメールに何て書いたっけ？',
+      'メールに何て書いたらいい？','昨日のメールに何て書いてある？']]
+])test(name,async t=>{
   const ctrl=new AbortController();
   t.after(()=>ctrl.abort());
   const sight=subscriptionSight({signal:ctrl.signal,now:()=>0,append:async()=>{},describe:async()=> '蓝色手套'});
@@ -208,7 +217,7 @@ test('中日混合通话识别日语看图、读字与手势提问，普通意�
   c.start();confirm(c,(await next('speak')).id);
   assert(c.control({action:'camera',on:true,version:1}));
   let n=0;
-  for(const question of ['これ何色？','これ何？','それは何ですか？','右上に何て書いてある？','今何本指を立ててる？','你看看我。']){
+  for(const question of visual){
     c.listen(fragment(++n,question));
     if(n===1){
       assert.equal((await next('listening')).inspect,1);
@@ -217,7 +226,7 @@ test('中日混合通话识别日语看图、读字与手势提问，普通意�
     confirm(c,(await next('speak')).id);
     assert.equal(input.at(-1).subscriptionView,'蓝色手套',question);
   }
-  for(const question of ['你怎么看我的想法？','你如何看我刚才的建议？','何色が好き？','これ何時まで？']){
+  for(const question of ordinary){
     c.listen(fragment(++n,question));
     confirm(c,(await next('speak')).id);
     assert.equal(input.at(-1).subscriptionView,undefined,question);
