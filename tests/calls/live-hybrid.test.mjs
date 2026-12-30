@@ -167,6 +167,74 @@ test('预合成不播放未通过校验的台词，挂断、改口和无效回�
   }
 });
 
+test('日语整句预合成与中文字幕生成重叠，字幕定稿前不播放，播完才记录中文记忆',async t=>{
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  for(const early of [true,false]){
+    const model=Promise.withResolvers(),draft=Promise.withResolvers(),synth=Promise.withResolvers();
+    const lines=[];
+    const {c,next}=setup(t,{sight:{speech(){}},delegate:async({onVoiceDraft})=>{
+      now=300;
+      onVoiceDraft({...text,done:false});
+      onVoiceDraft({ja:'暂时没有假名',tone:'soft',done:true});
+      onVoiceDraft({...text,done:true});onVoiceDraft({...text,done:true});
+      draft.resolve();
+      return model.promise;
+    },voice:{ready:Promise.resolve(audio),close(){},speak(line,tone){
+      lines.push({line,tone});return synth.promise;
+    }}});
+    c.start();confirm(c,(await next('speak')).id);
+    now=100;
+    c.listen({...fragment(1,'说说你喜欢的颜色'),measure:{seq:1,at:0,asrMs:100}});
+    await draft.promise;assert.deepEqual(lines,[{line:text.ja,tone:text.tone}]);
+    if(early){now=500;synth.resolve(audio);await flush();}
+    assert.equal((await c.poll(-1)).value.type,'thinking');
+    assert.deepEqual(c.resume(),[]);
+    now=600;model.resolve(text);await flush();
+    if(!early){now=800;synth.resolve(audio);}
+    const answer=await next('speak');
+    assert.equal(lines.length,1);assert.equal(answer.zh,text.out);
+    assert.equal(answer.timing.previewMs,early?200:500);
+    assert.equal(answer.timing.overlapMs,early?200:300);
+    assert.equal(answer.timing.ttsMs,early?0:200);
+    assert.deepEqual(c.resume(),[]);
+    confirm(c,answer.id);
+    assert.deepEqual(c.resume(),[{user:'说说你喜欢的颜色',assistant:text.out}]);
+    c.stop();
+  }
+});
+test('日语预合成改稿、失败或语气变化均回到最终版本，拒绝和挂断均不播放',async t=>{
+  for(const why of ['rewrite','tone','failure','invalid','hangup']){
+    const lines=[],model=Promise.withResolvers(),draft=Promise.withResolvers();
+    const {c,next,ac}=setup(t,{sight:{speech(){}},delegate:async({onVoiceDraft})=>{
+      onVoiceDraft({ja:why==='rewrite'?'青だよ。':text.ja,tone:why==='tone'?'bright':text.tone,done:true});
+      draft.resolve();
+      return model.promise;
+    },voice:{ready:Promise.resolve(audio),close(){},async speak(line,tone,signal){
+      lines.push({line,tone,signal});
+      if(why==='failure'&&lines.length===1)throw Error('synthesis');
+      return {...audio,sound:lines.length===1?'bad':audio.sound};
+    }}});
+    c.start();confirm(c,(await next('speak')).id);
+    c.listen({...fragment(1,'和我练习日语吧'),measure:{seq:1,at:performance.now(),asrMs:0}});
+    await draft.promise;
+    if(why==='hangup')ac.abort();
+    model.resolve(why==='invalid'?{...text,out:'<无效>'}:text);await flush();
+    if(why==='hangup'||why==='invalid'){
+      assert.equal(lines.length,1);
+      if(why==='invalid')assert.equal((await c.poll(-1)).value.kind,'reply-format');
+    }else{
+      const answer=await next('speak');
+      assert.equal(answer.sound,audio.sound);assert.equal(lines.length,2);
+      assert.equal(answer.timing.previewMs,undefined);
+      assert.equal(lines[1].line,text.ja);assert.equal(lines[1].tone,text.tone);
+    }
+    if(why!=='failure')assert.ok(lines[0].signal.aborted);
+    assert.deepEqual(c.resume(),[]);
+    c.stop();
+  }
+});
+
 test('普通聊天不等正在识别的旧图，画面提问只使用新图或未看清提示',async t=>{
   let clock=0;
   const ctrl=new AbortController(),slow=Promise.withResolvers();

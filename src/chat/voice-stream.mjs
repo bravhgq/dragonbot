@@ -1,15 +1,18 @@
-// 仅把普通话台词送给本地预合成。正式播放仍由原有校验和通话状态决定。
-function preview(text){
-  const m=/^\s*\{\s*"searchQuery"\s*:\s*""\s*,\s*"tone"\s*:\s*"(warm|soft|bright|quiet|tease)"\s*,\s*"out"\s*:\s*"((?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)(")?/u.exec(text);
+// 只预合成本轮指定的台词字段。日语等完整字符串，普通话沿用分段草稿。
+function preview(text,language){
+  const m=/^\s*\{\s*"searchQuery"\s*:\s*""\s*,\s*"tone"\s*:\s*"(warm|soft|bright|quiet|tease)"\s*,\s*"(out|ja)"\s*:\s*"((?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)(")?/u.exec(text);
   if(!m)return;
-  const out=JSON.parse('"'+m[2]+'"');
-  if(!out.trim()||out.length>110||!out.isWellFormed())return;
-  return {tone:m[1],out,done:!!m[3]};
+  const [,tone,field,raw,closed]=m;
+  if(language==='ja'?field!=='ja'||!closed:field!=='out')return;
+  const line=JSON.parse('"'+raw+'"');
+  if(!line.trim()||line.length>110||!line.isWellFormed())return;
+  if(language==='ja')return /[ぁ-んァ-ヿ]/u.test(line)?{ja:line,tone,done:true}:undefined;
+  return {tone,out:line,done:!!closed};
 }
 
-export async function readVoiceStream(response,onDraft,signal){
+export async function readVoiceStream(response,onDraft,signal,language='zh'){
   const decoder=new TextDecoder('utf-8',{fatal:true});
-  let buffer='',text='',bytes=0,last=-1,previous;
+  let buffer='',text='',bytes=0,last=-1,previous,finished=false;
   const reader=response.body.getReader();
   function consume(record){
     const data=record.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
@@ -22,9 +25,11 @@ export async function readVoiceStream(response,onDraft,signal){
     if(event.type==='response.output_text.delta'&&typeof event.delta==='string'){
       text+=event.delta;
       if(text.length>8192)throw Error('voice output size');
-      const draft=preview(text);
-      if(draft&&(draft.out!==previous?.out||draft.done!==previous?.done)){
-        previous=draft;
+      // 台词字段闭合后不再解析草稿，完整响应仍交给原有逻辑校验。
+      const draft=finished?null:preview(text,language);
+      if(draft&&(draft.done||draft.out!==previous)){
+        previous=draft.out;
+        finished=draft.done;
         onDraft(draft);
       }
     }

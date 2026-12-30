@@ -204,7 +204,7 @@ export function createProvider(profile,customKey='',fetcher,catalog,deepseekKey=
         fail(resp,error);
       }
       const result=deep&&body.stream&&resp.headers?.get('content-type')?.includes('text/event-stream')?
-        await readVoiceStream(resp,options.onVoiceDraft,opts.signal):await readJson(resp);
+        await readVoiceStream(resp,options.onVoiceDraft,opts.signal,format?.schema?.properties?.ja?'ja':'zh'):await readJson(resp);
       if(chat)return fromChat(result,format);
       if(!official){
         if(!result.output&&typeof result.output_text==='string'){

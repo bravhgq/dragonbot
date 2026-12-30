@@ -10,7 +10,7 @@ window.AstraTiming=(()=>{
   const copy=el('timingCopy'),hint=el('timingCopyHint'),manual=el('timingCopyText');
   const seconds=ms=>(ms/1000).toFixed(2)+' 秒';
   const labels={pause:'静音断句',asr:'语音识别',view:'等候画面',model:'模型完整回复',
-    prepare:'调度与准备',tts:'定稿后等首包',whole:'整句配音',relay:'传输与排队',play:'缓冲到出声'};
+    prepare:'调度与准备',tts:'定稿后等首包',whole:'定稿后等整句',relay:'传输与排队',play:'缓冲到出声'};
   const localDetails={...labels,preview:'预合成首包耗时',overlap:'其中与定稿前重叠'};
   const liveStages={collectMs:'首字到断句',queueMs:'排队等待',translateMs:'转日语等待',
     ttsMs:'本地配音',captionMs:'配音后等字幕'};
@@ -213,7 +213,7 @@ window.AstraTiming=(()=>{
       prepare:ms(stats.hostMs-stats.asrMs-(stats.viewMs??0)-(stats.modelMs??0)-stats.ttsMs),
       [m.type==='pcm'?'tts':'whole']:ms(stats.ttsMs),
       relay:ms(p.received-p.end-stats.hostMs),play:ms(due-p.received)};
-    if(m.type==='pcm'&&Number.isFinite(stats.previewMs)&&Number.isFinite(stats.overlapMs)&&
+    if((m.type==='pcm'||m.type==='speak')&&Number.isFinite(stats.previewMs)&&Number.isFinite(stats.overlapMs)&&
        stats.overlapMs>=0&&stats.overlapMs<=stats.previewMs&&stats.previewMs<=stats.hostMs){
       parts.preview=ms(stats.previewMs);parts.overlap=ms(stats.overlapMs);
     }
@@ -254,12 +254,13 @@ window.AstraTiming=(()=>{
   function begin(audio,isLocal,stream,speaker,selection){
     enabled=true;local=isLocal;ctx=audio;callStart=now();
     liveLabels=selection==='zh'?zhLabels:jaLabels;
+    localDetails.preview=selection==='ja'?'预合成整句耗时':'预合成首包耗时';
     if(!local)watch=liveMeter(stream,speaker);
     clock.disabled=false;clock.setAttribute('aria-haspopup','dialog');
     clock.title='查看性能计时';
     badge.hidden=false;badge.textContent='性能计时';
     el('timingNote').textContent=(local?
-      '从说完到预计出声。模型计完整请求，配音只计定稿后仍需等待的部分。预合成首包和重叠时间单列，不重复相加。传输与排队为两端差值。':
+      '从说完到预计出声。模型计完整请求，配音只计定稿后仍需等待的部分。预合成耗时和重叠时间单列，不重复相加。传输与排队为两端差值。':
       'GPT-Live 估算说完到出声的总延迟，中文和日语配音可查看分段耗时。抢话、噪声或后台限速可能造成漏计或误差。')+
       ' 仅在本页保留计时数据，关闭后清空。';
     summary();

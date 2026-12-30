@@ -244,6 +244,42 @@ function prepareMandarin(voice,signal){
   return {onVoiceDraft,take,timings};
 }
 
+// 日语整句一旦完整就能在本机配音，与模型生成中文字幕并行。
+// 等最终回复通过校验后再取音频。改稿、取消或失败的预合成不参与播放和计时。
+function prepareJapanese(voice,signal){
+  let item,closed=false;
+  function onVoiceDraft({ja,tone,done}={}){
+    if(closed||item||signal.aborted||done!==true||!faceTone(tone).tone||
+       !validText(ja,110)||!/[ぁ-んァ-ヿ]/u.test(ja))return;
+    const stop=new AbortController(),cancel=AbortSignal.any([signal,stop.signal]);
+    const job=item={line:ja.trim(),tone,stop,startedAt:performance.now()};
+    job.audio=(async()=>{
+      try{
+        const sound=await voice.speak(job.line,tone,cancel);
+        if(cancel.aborted)return;
+        job.readyAt=performance.now();
+        return sound;
+      }catch{return undefined;}
+    })();
+  }
+  function take(line,tone){
+    closed=true;
+    if(!item)return;
+    if(item.line!==line||item.tone!==tone){item.stop.abort();return;}
+    return async()=>{
+      const sound=await item.audio;
+      if(sound){item.used=true;return sound;}
+      signal.throwIfAborted();
+      return voice.speak(line,tone,signal);
+    };
+  }
+  function timings(finalAt){
+    if(!item?.used)return {};
+    return {previewMs:item.readyAt-item.startedAt,overlapMs:Math.min(finalAt,item.readyAt)-item.startedAt};
+  }
+  return {onVoiceDraft,take,timings};
+}
+
 export function conversation({voice,delegate,signal,language='ja',streaming=false,remember=false,fullContext=false,settleMs=620,frameMs=2400,waitMs=9500,now=Date.now,
   duration,topics=topicPolicy({},duration),topicContext,sight,faces,resetThread,captionModel}){
   if(!['ja','zh'].includes(language))throw new Error('unsupported language');
@@ -476,7 +512,8 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
       if(!alive())return;
       if(waitView!==null)stats.viewMs=performance.now()-waitView;
       publish({type:stage});
-      const draft=sight&&chinese&&streaming?prepareMandarin(voice,job.signal):null;
+      const draft=!sight?null:chinese&&streaming?prepareMandarin(voice,job.signal):
+        !chinese&&!streaming?prepareJapanese(voice,job.signal):null;
       const answer=()=>delegate({question,...turnContext(),hybrid:true,language,signal:job.signal,...view,screen:!!(view.frame||view.subscriptionView)&&screen,
         ...(!timeline&&unanswered?{opener:unanswered}:{}),...(draft?{onVoiceDraft:draft.onVoiceDraft}:{}),alive});
       const result=safe?await (stats?measureVoiceRequests(stats,answer):answer()):
@@ -490,7 +527,7 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
       const clip=id();
       faces?.decide('output',spoken,clip,job.signal);
       stage='voice';
-      if(!prepared)publish({type:'rendering'});
+      if(!prepared||!streaming)publish({type:'rendering'});
       const zh=chinese?spoken:result.out.trim();
       const reply={id:clip,line:spoken,pair:safe?{user:question,assistant:zh}:null,started:false};
       const header={id:clip,end:latestEnd,zh:caption(spoken,zh),...faceTone(result.tone)};
@@ -514,7 +551,7 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
         if(prepared)await prepared(header,update);
         else await streamPcm(voice,spoken,result.tone,job.signal,header,update);
       }else{
-        const sound=await voice.speak(spoken,result.tone,job.signal);
+        const sound=prepared?await prepared():await voice.speak(spoken,result.tone,job.signal);
         if(!alive())return;
         markAudio();
         speak(reply,header,sound);

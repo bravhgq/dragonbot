@@ -23,12 +23,12 @@
 | --- | --- | --- |
 | 伙伴和模型 | `desktop/companions.ps1`、`desktop/companion-editor.ps1`、`src/bridge.mjs`、`src/chat/provider.mjs` | 新建非默认伙伴、切换预设再还原、聊天模型不被预设覆盖、凭据按角色隔离 |
 | 通话与字幕 | `desktop/call-center.ps1`、`src/calls/call-options.mjs`、`live.mjs`、`live-hybrid.mjs`、`web/call/` | 中文和日语切换、跟随识别、缺少模型、原文字幕、打断、静音、挂断后资源释放 |
-| 流式回答 | `src/chat/voice-stream.mjs`、`model.mjs`、`src/calls/live-hybrid.mjs` | 截断与取消、工具请求不抢播、预合成文本与最终台词一致、仅记录已确认播放的回答 |
+| 流式回答 | `src/chat/voice-stream.mjs`、`model.mjs`、`src/calls/live-hybrid.mjs` | 截断与取消、工具请求不抢播、仅给本地识别的 DeepSeek 对答传草稿，中文等可读分句、日语等完整日文，最终台词和语气一致才复用，仅记录已确认播放的回答 |
 | 搜索 | `src/search/web.mjs`、`search.mjs`、`budget.mjs`、`src/bilibili/` | 未授权、仅 Exa、关闭联网、检索词脱敏、限额与回退、视频链接校验 |
 | 代理和订阅 | `desktop/subscription-proxy.ps1`、`src/subscription/` | 严格模式禁止绕过代理、不重复提交状态不明的请求、程序更新后重新校验 |
-| 手机接听 | `src/calls/phone-tunnel.mjs`、`ngrok.mjs`、`live-tunnel.mjs` | 验证失败保留原线路、令牌不进入界面回显或参数、每通独立邀请、端口占用和超时清理 |
+| 手机接听 | `src/calls/phone-tunnel.mjs`、`ngrok.mjs`、`live-tunnel.mjs` | 验证失败保留原线路、令牌不进入界面回显或参数、每通独立邀请、上行漏包与丢确认、二进制下行回退、端口占用和超时清理 |
 
-性能测试区分冷启动与预热、合成语音与设备实拨、电脑端首包与手机实际出声。机器空闲时在安装菜单单独输入 `ZH` 或 `JA`，或用 `npm.cmd run bench:voice -- --zh --asr` 或 `--ja --asr` 检查标准安装的离线语音引擎。安装菜单应兼容便携 Node，自检前不得静态导入会加载个人配置的模块。验证自动断句时覆盖旧档案、手动 600 毫秒和重新开启自动三种状态。记录断句、识别、等候画面、模型、合成和播放各阶段。并行阶段不能简单相加。测试用合成素材和隔离档案，避免发送真实 QQ 消息或改写用户记忆。
+性能测试区分冷启动与预热、合成语音与设备实拨、电脑端首包与手机实际出声。机器空闲时在安装菜单单独输入 `ZH` 或 `JA`，或用 `npm.cmd run bench:voice -- --zh --asr` 或 `--ja --asr` 检查标准安装的离线语音引擎。安装菜单应兼容便携 Node，自检前不得静态导入会加载个人配置的模块。验证自动断句时覆盖旧档案、手动 600 毫秒和重新开启自动三种状态。记录断句、识别、等候画面、模型、合成和播放各阶段。并行阶段不能简单相加。复制计时摘要与导出 CSV 只允许预定义的时长和计数，剪贴板拒绝时提供手动复制。测试用合成素材和隔离档案，避免发送真实 QQ 消息或改写用户记忆。
 
 ## 验证和交付
 

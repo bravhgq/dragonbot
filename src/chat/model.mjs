@@ -380,8 +380,8 @@ export async function phoneAnswer(key,history,utterance,ctx){
   const chinese=ctx.language==='zh';
   const local=companion.localAsr,deep=local&&companion.callSource==='deepseek';
   const explicit=explicitPhoneCache(companion);
-  const draft=deep&&chinese&&!proactive&&typeof ctx.onVoiceDraft==='function'?ctx.onVoiceDraft:undefined;
-  const schema=draft?obj({searchQuery:str,tone:phoneTone,out:str}):chinese?chineseVoiceSchema:liveVoiceSchema;
+  const draft=deep&&!proactive&&(chinese||ctx.language==='ja')&&typeof ctx.onVoiceDraft==='function'?ctx.onVoiceDraft:undefined;
+  const schema=draft?obj({searchQuery:str,tone:phoneTone,...(chinese?{}:{ja:str}),out:str}):chinese?chineseVoiceSchema:liveVoiceSchema;
   const fixed=[
     chinese?'你是与用户私聊的'+(companion.legacy?'银龙 Astra':companion.name)+'。此刻在用普通话和熟悉的人打电话。你自己思考并说出回复。':
     '你是与用户私聊的'+(companion.legacy?'银龙 Astra':companion.name)+'。此刻通话，对方可能说中文、日语或中日混合。按实际听到的内容理解最新一句。用日语和这个熟悉的人聊天，并把自己的回答译成自然的简体中文。',
@@ -422,7 +422,7 @@ export async function phoneAnswer(key,history,utterance,ctx){
   // One retry for malformed Flash replies. Never replay
   // refused or failed requests, and never feed the malformed text back in.
   const attempts=deep&&!proactive?2:1;
-  const instructions=[fixed,deep&&phoneFormat(example),draft&&'按 searchQuery、tone、out 的顺序输出。先决定是否搜索。'].filter(Boolean).join('\n\n');
+  const instructions=[fixed,deep&&phoneFormat(example),draft&&'按 '+schema.required.join('、')+' 的顺序输出。先决定是否搜索。'].filter(Boolean).join('\n\n');
   for(let i=0;i<attempts;i++){
     ctx.signal?.throwIfAborted();
     const remaining=i?deadline-Date.now():timeout;

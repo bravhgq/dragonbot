@@ -50,6 +50,19 @@ test('only the matched first audible buffer counts, with no repeated chunks or c
   assert.match(text,/1,2780,1980,600,115,390,240,45,230,,90,270/);
   assert.doesNotMatch(text,/不该导出|topic|seq|stale/);
 });
+test('日语整句的预合成耗时与定稿后等待分列，不算入首包或重复累加',async()=>{
+  const writes=[];
+  const {timing,at,csv,get}=setup(true,'ja',{clipboard:{writeText:text=>writes.push(text)}});
+  timing.boundary(1,600,800);at(2000);timing.arrived(1);
+  timing.scheduled({...clip,type:'speak',timing:{seq:1,hostMs:1200,modelMs:700,asrMs:200,ttsMs:300,
+    previewMs:900,overlapMs:600}},1,buffer());
+  timing.finish();
+  await get('timingCopy').onclick();
+  assert.match(writes[0],/定稿后等整句 300 ms/);
+  assert.match(writes[0],/预合成整句耗时 900 ms.*\n其中与定稿前重叠 600 ms/);
+  assert.doesNotMatch(writes[0],/预合成首包|不该导出/);
+  assert.match(await csv(),/预合成整句耗时.*其中与定稿前重叠/);
+});
 test('时间分布与主要等待项按全部轮次统计，预合成不重复累加或导出额外数据',async()=>{
   const writes=[];
   const {timing,at,csv,get}=setup(true,null,{clipboard:{writeText:text=>writes.push(text)}});
@@ -215,7 +228,7 @@ test('剪贴板拒绝或不可用时选中只读摘要，首包和整句分别�
     assert.match(get('timingCopyHint').textContent,/长按/);
     assert.match(field.value,/^本地识别\n2 轮 · 平均 1.20 秒 · 中位 1.20 秒\n/);
     assert.match(field.value,/等候画面 200 ms（1 轮）\n模型完整回复 300 ms（1 轮）/);
-    assert.match(field.value,/定稿后等首包 0 ms（1 轮）\n整句配音 300 ms（1 轮）/);
+    assert.match(field.value,/定稿后等首包 0 ms（1 轮）\n定稿后等整句 300 ms（1 轮）/);
     assert.doesNotMatch(field.value,/P90|预合成|用户昵称|1928374650|通话标识|私密音频|不该导出|拒绝访问|98700/);
     reply(3,'pcm');
     assert.equal(field.value,field.selected);
