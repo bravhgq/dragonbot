@@ -4,16 +4,19 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
 const source=readFileSync(new URL('../../web/call/live-timing.js',import.meta.url),'utf8');
-function setup(local,selection){
+function setup(local,selection,{clipboard,legacy=false}={}){
   let t=0,timer,tick,csv;
   const controls=new Map(),node=()=>({children:[],append(child){this.children.push(child);},
-    prepend(child){this.children.unshift(child);},setAttribute(){},click(){}});
+    prepend(child){this.children.unshift(child);},setAttribute(){},click(){},
+    select(){this.selected=this.value;this.scrollTop=408;},focus(){this.focused=true;},
+    scrollIntoView({block}){this.alignment=block;},close(){this.onclose?.();}});
   function get(id){
+    if(legacy&&id.startsWith('timingCopy'))return null;
     if(!controls.has(id))controls.set(id,node());
     return controls.get(id);
   }
   const mic={},speaker={srcObject:{}};
-  const env={window:{AstraLevel:(_,s)=>({audible:()=>s?.on,close(){}})},
+  const env={window:{AstraLevel:(_,s)=>({audible:()=>s?.on,close(){}})},navigator:{clipboard},
     document:{getElementById:get,createElement:node},Blob,
     URL:{createObjectURL(blob){csv=blob;return 'blob:local';}},performance:{now:()=>t},
     setTimeout(fn,ms){timer={fn,at:t+ms};return 1;},clearTimeout(){timer=null;},
@@ -48,7 +51,8 @@ test('only the matched first audible buffer counts, with no repeated chunks or c
   assert.doesNotMatch(text,/不该导出|topic|seq|stale/);
 });
 test('时间分布与主要等待项按全部轮次统计，预合成不重复累加或导出额外数据',async()=>{
-  const {timing,at,csv,get}=setup(true);
+  const writes=[];
+  const {timing,at,csv,get}=setup(true,null,{clipboard:{writeText:text=>writes.push(text)}});
   for(let seq=1;seq<=10;seq++){
     const end=seq*4000;
     timing.boundary(seq,600,end);at(end+1100+seq*20);timing.arrived(seq);
@@ -63,6 +67,18 @@ test('时间分布与主要等待项按全部轮次统计，预合成不重复�
   assert.match(data,/1,5120,1720,600,115,390,240,175,100,,100,0,800,700/);
   assert.doesNotMatch(data,/隐私|不该导出/);
   assert.match(data.split('\n').at(-1),/,,\s*$/);
+  assert.deepEqual(writes,[]);
+  assert.equal(get('timingCopy').hidden,false);
+  get('timingSummary').textContent='用户昵称和私密字幕';
+  await get('timingCopy').onclick();
+  assert.equal(writes.length,1);
+  assert.match(writes[0],/^本地识别\n10 轮 · 平均 1.81 秒 · 中位 1.81 秒 · P90 1.88 秒\n/);
+  assert.match(writes[0],/定稿后等首包 100 ms（10 轮）/);
+  assert.match(writes[0],/预合成明细（不重复相加）\n预合成首包耗时 800 ms（9 轮）\n其中与定稿前重叠 700 ms（9 轮）/);
+  assert.doesNotMatch(writes[0],/隐私|不该导出|用户昵称|私密字幕|5120|接通后|seq/);
+  assert.equal(get('timingCopyHint').textContent,'已复制 10 轮计时摘要');
+  assert.equal(get('timingCopyHint').alignment,'nearest');
+  assert.equal(get('timingCopyText').hidden,true);
 });
 
 test('a skipped clip with a silent lead-in is omitted, including on hangup',()=>{
@@ -157,4 +173,89 @@ test('同一通话内无明细的轮次在扩展 CSV 中保留空列，零差额
   page.timing.finish();
   assert.deepEqual((await page.csv()).split('\r\n').slice(1),[
     '1,632,500,,,,,,','2,1332,500,0,10,200,275,15,0']);
+});
+
+test('无有效回复时隐藏两种导出，旧版页面缺少复制控件时计时和 CSV 仍然可用',async()=>{
+  const writes=[];
+  const page=setup(true,null,{clipboard:{writeText:text=>writes.push(text)}});
+  const copy=page.get('timingCopy');
+  assert.equal(copy.hidden,true);
+  await copy.onclick();
+  page.timing.finish();
+  assert.equal(copy.hidden,true);
+  assert.equal(page.get('timingSave').hidden,true);
+  await copy.onclick();
+  assert.deepEqual(writes,[]);
+  const old=setup(false,null,{legacy:true});
+  liveReply(old,100);old.at(640);old.timing.finish();
+  assert.equal(old.get('timingSave').hidden,false);
+  assert.match(await old.csv(),/1,632,500/);
+});
+
+test('剪贴板拒绝或不可用时选中只读摘要，首包和整句分别计数，后续回复不改动选区',async()=>{
+  const html=readFileSync(new URL('../../web/call/live.html',import.meta.url),'utf8');
+  assert.match(html,/<button [^>]*id="timingCopy"[^>]*hidden>复制计时摘要<\/button>/);
+  assert.match(html,/<textarea [^>]*id="timingCopyText"[^>]*readonly[^>]*hidden/);
+  for(const clipboard of [undefined,{async writeText(){throw Error('拒绝访问');}}]){
+    const {at,timing,get}=setup(true,null,{clipboard});
+    const reply=(seq,type)=>{
+      const end=seq*98000;
+      timing.boundary(seq,500,end);at(end+700);timing.arrived(seq);
+      const stats={seq,asrMs:50,hostMs:600,ttsMs:type==='pcm'?0:300,
+        ...(type==='pcm'?{viewMs:200,modelMs:300}:{}),name:'用户昵称',time:1928374650};
+      timing.scheduled({...clip,type,id:'通话标识',sound:'私密音频',timing:stats},1,buffer());
+    };
+    reply(1,'pcm');reply(2,'speak');
+    await get('timingCopy').onclick();
+    const field=get('timingCopyText');
+    assert.equal(field.hidden,false);
+    assert.equal(field.focused,true);
+    assert.equal(field.selected,field.value);
+    assert.equal(field.scrollTop,0);
+    assert.match(get('timingCopyHint').textContent,/长按/);
+    assert.match(field.value,/^本地识别\n2 轮 · 平均 1.20 秒 · 中位 1.20 秒\n/);
+    assert.match(field.value,/等候画面 200 ms（1 轮）\n模型完整回复 300 ms（1 轮）/);
+    assert.match(field.value,/定稿后等首包 0 ms（1 轮）\n整句配音 300 ms（1 轮）/);
+    assert.doesNotMatch(field.value,/P90|预合成|用户昵称|1928374650|通话标识|私密音频|不该导出|拒绝访问|98700/);
+    reply(3,'pcm');
+    assert.equal(field.value,field.selected);
+    get('timingClose').onclick();
+    assert.equal(field.value,'');assert.equal(field.hidden,true);
+    assert.equal(get('timingCopyHint').textContent,'');
+  }
+});
+
+test('GPT-Live 摘要只取已知分段的有效样本，区分缺失值、零差额和重叠',async()=>{
+  const writes=[];
+  const page=setup(false,'ja',{clipboard:{writeText:text=>writes.push(text)}});
+  const copy=page.get('timingCopy');
+  liveReply(page,100);page.at(640);
+  await copy.onclick();
+  assert.equal(writes[0],'GPT-Live 估算\n1 轮 · 平均 0.50 秒 · 中位 0.50 秒');
+  liveReply(page,800,{...stages,translateMs:100,otherMs:12345,caption:'私密字幕'});page.at(1340);
+  liveReply(page,1500,{...stages,translateMs:250,identity:'个人资料'});page.at(2040);
+  await copy.onclick();
+  assert.deepEqual(writes[1].split('\n'),[
+    'GPT-Live 估算','3 轮 · 平均 0.50 秒 · 中位 0.50 秒','首个出声片段均值（缺项不计，可能重叠）',
+    '首字到断句 100 ms（2 轮）','排队等待 10 ms（2 轮）','转日语等待 175 ms（2 轮）',
+    '本地配音 275 ms（2 轮）','配音后等字幕 15 ms（2 轮）','其他与估算误差 0 ms（1 轮）']);
+});
+
+test('关闭面板后忽略迟到的剪贴板拒绝，重开后可复制最新轮数',async()=>{
+  const pending=Promise.withResolvers(),writes=[];
+  const page=setup(false,'zh',{clipboard:{writeText(text){
+    writes.push(text);return writes.length===1?pending.promise:Promise.resolve();
+  }}});
+  liveReply(page,100,{...stages,captionMs:0});page.at(640);
+  const copy=page.get('timingCopy'),first=copy.onclick();
+  await copy.onclick();assert.equal(writes.length,1);
+  page.get('timingClose').onclick();
+  liveReply(page,800);page.at(1340);
+  await copy.onclick();
+  pending.reject(Error('拒绝'));await first;
+  assert.equal(writes.length,2);
+  assert.match(writes[1],/中文配音 275 ms（1 轮）/);
+  assert.doesNotMatch(writes[1],/日语|字幕|NaN/);
+  assert.equal(page.get('timingCopyHint').textContent,'已复制 2 轮计时摘要');
+  assert.equal(page.get('timingCopyText').hidden,true);
 });

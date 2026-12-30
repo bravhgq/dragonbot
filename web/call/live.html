@@ -176,7 +176,13 @@
     <div id="timingSummary" aria-live="polite"></div>
     <div id="timingList"></div>
     <p id="timingNote"></p>
-    <button type="button" id="timingSave" class="light" hidden>导出计时表 CSV</button>
+    <div class="timingActions">
+      <button type="button" id="timingCopy" class="light" hidden>复制计时摘要</button>
+      <button type="button" id="timingSave" class="light" hidden>导出计时表 CSV</button>
+    </div>
+    <p id="timingCopyHint" role="status"></p>
+    <textarea id="timingCopyText" aria-label="计时摘要" aria-describedby="timingCopyHint"
+      rows="5" readonly hidden autocomplete="off" spellcheck="false"></textarea>
   </dialog>
   <dialog id="appearanceSheet" aria-labelledby="appearanceTitle">
     <section>

@@ -431,20 +431,21 @@ body[data-companion] .callName{max-width:24vw;overflow:hidden;white-space:nowrap
 #timingPreference{min-height:42px}
 #clockBox:disabled{opacity:1}
 #clockBox:enabled{border-color:#a99bff70;background:#9986fe19;white-space:nowrap}
-#clockBox:enabled:hover,#timingSave:hover,#timingReport:hover{background:#c5bfff26}
+#clockBox:enabled:hover,.timingActions button:hover,#timingReport:hover{background:#c5bfff26}
 #timingBadge{padding-left:9px;border-left:1px solid #c5bfff45;color:#ddd8ff}
-#timingReport,#timingSave{margin:14px auto 0;border-radius:14px;background:#b5adff14}
+#timingReport,.timingActions button{margin:14px auto 0;border-radius:14px;background:#b5adff14}
 #timingReport{max-width:300px}
 #timingSheet{width:min(430px,94vw);max-height:86dvh;padding:20px 22px;border-radius:24px;
   color:#f7f6ff;background:linear-gradient(155deg,#292c51,#151831 73%);border:1px solid #e1ddff38;
   font-variant-numeric:tabular-nums;box-shadow:0 26px 90px #03051385;overscroll-behavior:contain}
-#timingSheet[open]{display:flex;flex-direction:column}
+#timingSheet[open]{display:flex;flex-direction:column;overflow:auto}
 #timingSheet::backdrop{background:#05071c9c;backdrop-filter:blur(9px)}
 .timingHead,#timingList details div,#timingList>div>span{display:flex;justify-content:space-between;align-items:center}
 #timingTitle{font-size:19px;font-weight:550;margin:0}
 #timingClose{background:#f0ecff12;width:34px;height:34px;border-radius:50%;font-size:22px}
 #timingSummary{color:#dfddff;margin:12px 0 16px;font-size:14px;line-height:1.7;text-wrap:pretty}
-#timingList{overflow:auto;min-height:0;overscroll-behavior:contain}
+#timingList{overflow:auto;min-height:0}
+#timingList:not(:empty){min-height:50px}
 #timingList>div,#timingList>details{border-radius:14px;background:#e2dcff0d;border:1px solid #d3d4ff26;margin-bottom:7px;font-size:14px}
 #timingList summary,#timingList>div>span{padding:11px 15px}
 #timingList summary{cursor:pointer}
@@ -454,6 +455,13 @@ body[data-companion] .callName{max-width:24vw;overflow:hidden;white-space:nowrap
 #timingList details div:first-of-type{padding-top:9px;border-top:1px solid #e4dcff22}
 #timingList details div:last-child{padding-bottom:13px}
 #timingNote{font-size:12px;color:#bdbfdd;margin:10px 0 0;line-height:1.65}
+.timingActions{display:flex;flex-wrap:wrap;column-gap:8px;flex:none}
+.timingActions button{flex:1 1 110px;min-width:0;min-height:44px}
+#timingCopy{background:#b5adff29;color:#f7f6ff}
+#timingCopy:hover{background:#b5adff3d}
+#timingCopyHint:not(:empty){margin-top:9px;color:#dfddff;font-size:13px;text-align:center}
+#timingCopyText{flex:none;width:100%;margin-top:8px;padding:9px 12px;resize:none;border:1px solid #d3d4ff42;
+  border-radius:12px;background:#0e102480;color:#f7f6ff;font:inherit;-webkit-user-select:text;user-select:text}
 @media(max-width:1199px){
   #clockBox:enabled{display:grid;gap:0;padding:2px 10px;font-size:11px;line-height:1.35;border-radius:14px}
   #clockBox:enabled svg{display:none}

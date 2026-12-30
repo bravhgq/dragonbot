@@ -7,6 +7,7 @@ window.AstraTiming=(()=>{
   const now=()=>performance.now();
   const rows=[],packets=new Map();
   const sheet=el('timingSheet'),clock=el('clockBox'),badge=el('timingBadge');
+  const copy=el('timingCopy'),hint=el('timingCopyHint'),manual=el('timingCopyText');
   const seconds=ms=>(ms/1000).toFixed(2)+' 秒';
   const labels={pause:'静音断句',asr:'语音识别',view:'等候画面',model:'模型完整回复',
     prepare:'调度与准备',tts:'定稿后等首包',whole:'整句配音',relay:'传输与排队',play:'缓冲到出声'};
@@ -38,22 +39,71 @@ window.AstraTiming=(()=>{
     if(sum<=total)parts.otherMs=total-sum;
     return parts;
   }
-  function summary(){
+  function distribution(){
     const times=rows.map(r=>r.total).sort((a,b)=>a-b),n=times.length;
-    const text=[];
-    if(n){
-      const median=(times[Math.floor((n-1)/2)]+times[Math.floor(n/2)])/2;
-      text.push(n+' 轮','平均 '+seconds(times.reduce((a,b)=>a+b,0)/n),'中位 '+seconds(median));
-      if(n>=10)text.push('P90 '+seconds(times[Math.ceil(n*.9)-1]));
-      // 同一次通话可能有的轮次不看图。按全部轮次分摊，避免一次长等待盖过常见瓶颈。
-      if(local&&n>=3){
-        const [key,ms]=Object.keys(labels).map(k=>[k,rows.reduce((sum,r)=>sum+(r[k]??0),0)/n])
-          .sort((a,b)=>b[1]-a[1])[0];
-        if(ms>0)text.push('平均耗时最长的是'+labels[key]+'（每轮 '+seconds(ms)+'）');
-      }
+    if(!n)return [];
+    const median=(times[Math.floor((n-1)/2)]+times[Math.floor(n/2)])/2;
+    const text=[n+' 轮','平均 '+seconds(times.reduce((a,b)=>a+b,0)/n),'中位 '+seconds(median)];
+    if(n>=10)text.push('P90 '+seconds(times[Math.ceil(n*.9)-1]));
+    return text;
+  }
+  function summary(){
+    const text=distribution(),n=rows.length;
+    // 同一次通话可能有的轮次不看图。按全部轮次分摊，避免一次长等待盖过常见瓶颈。
+    if(local&&n>=3){
+      const [key,ms]=Object.keys(labels).map(k=>[k,rows.reduce((sum,r)=>sum+(r[k]??0),0)/n])
+        .sort((a,b)=>b[1]-a[1])[0];
+      if(ms>0)text.push('平均耗时最长的是'+labels[key]+'（每轮 '+seconds(ms)+'）');
     }
     el('timingSummary').textContent=n?text.join('　'):enabled?'等她回答第一句…':'没有可统计的回复';
-    el('timingSave').hidden=!rows.length;
+    el('timingSave').hidden=!n;
+    if(copy)copy.hidden=!n;
+  }
+  function report(){
+    // 只汇总固定的时长字段，不读取页面文案、消息或逐轮时间点。缺测与实测零耗时分开。
+    const lines=[local?'本地识别':'GPT-Live 估算',distribution().join(' · ')];
+    if(!local&&!hasLiveDetails)return lines.join('\n');
+    lines.push(local?'分段均值（缺项不计）':'首个出声片段均值（缺项不计，可能重叠）');
+    for(const [key,name] of Object.entries(local?localDetails:liveLabels)){
+      let sum=0,count=0;
+      for(const row of rows){
+        const ms=row[key];
+        if(Number.isFinite(ms)&&ms>=0){sum+=ms;count++;}
+      }
+      if(!count)continue;
+      if(key==='preview')lines.push('预合成明细（不重复相加）');
+      lines.push(name+' '+Math.round(sum/count)+' ms（'+count+' 轮）');
+    }
+    return lines.join('\n');
+  }
+  let copyAttempt=0;
+  function resetCopy(){
+    copyAttempt++;
+    copy.disabled=false;hint.textContent='';
+    manual.hidden=true;manual.value='';
+  }
+  async function copyReport(){
+    if(!rows.length||copy.disabled)return;
+    resetCopy();
+    const attempt=copyAttempt,text=report(),n=rows.length;
+    copy.disabled=true;
+    try{
+      await navigator.clipboard.writeText(text);
+    }catch{
+      // QQ 内置浏览器可能没有剪贴板权限。保留点击时的快照，避免新回复打断选区。
+      if(attempt!==copyAttempt)return;
+      hint.textContent='请长按下方摘要，选择复制';
+      manual.value=text;manual.hidden=false;
+      manual.focus?.();manual.select?.();
+      // 浏览器全选后会滚到末行，保留选区并让用户先看见轮数和总延迟。
+      manual.scrollTop=0;
+      return;
+    }finally{
+      if(attempt===copyAttempt)copy.disabled=false;
+    }
+    if(attempt!==copyAttempt)return;
+    hint.textContent='已复制 '+n+' 轮计时摘要';
+    hint.scrollIntoView?.({block:'nearest'});
   }
   function save(){
     const fields=local?localDetails:hasLiveDetails?liveLabels:{};
@@ -223,6 +273,7 @@ window.AstraTiming=(()=>{
   clock.onclick=el('timingReport').onclick=()=>sheet.showModal();
   el('timingClose').onclick=()=>sheet.close();
   el('timingSave').onclick=save;
+  if(copy){copy.onclick=copyReport;sheet.onclose=resetCopy;}
   return {begin,finish,boundary,arrived,received,scheduled,cancel,get enabled(){return enabled;},
     transcript(){watch?.heard();},aside(){watch?.clear();},
     converted(start){if(watch?.waiting())watch.answer(playback(start));}};
