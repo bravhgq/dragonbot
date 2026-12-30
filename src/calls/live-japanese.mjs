@@ -396,11 +396,13 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
       const follow=gate.atBoundary();
       if(follow){acceptSpeech(follow);return true;}
     }
-    if(first.sentText!==first.zh&&first.zh)caption(first);
-    // Don't wake a pending poll with idle just before publishing a ready
-    // PCM prefix. The replaced idle packet would cost another round trip.
-    else if(queue[0]?.clip?.type!=='pcm'||queue[0].failed)feed.publish({type:'idle'});
-    pump();return true;
+    // 先推进队列，让已就绪的整句、流式首包或失败通知直接唤醒长轮询。
+    // 没有新消息时才补发上一句字幕或空闲提示，避免接听页多等一次往返。
+    const cursor=feed.version;
+    pump();
+    if(feed.version===cursor)caption(first);
+    if(feed.version===cursor)feed.publish({type:'idle'});
+    return true;
   }
   function resume(){
     if(!remember)return [];

@@ -290,6 +290,61 @@ test('multiple sentences are buffered, rendered in order, acknowledged once, nev
   assert.deepEqual(c.resume(),[{user:'你看',assistant:'译文 見えた！译文 今度は黄色だね。'}]);
 });
 
+test('日语相邻整句已就绪，播放或跳过上一句后原长轮询直接收到下一句',async t=>{
+  for(const captionModel of ['auto','off'])for(const action of ['played','skipped']){
+    const {c,lines,read}=make(t,{captionModel});
+    c.start();hear(c,1,'外面如何？');spoken(c,2,'晴れだね。出かけよう。');
+    const first=await read();
+    assert.equal(lines.length,2);
+    if(action==='played')assert(c.control({action:'began',id:first.id}));
+    const cursor=c.version,pending=c.poll(cursor);
+    assert(c.control({action,id:first.id}));
+    const {seq,value}=await pending;
+    assert.equal(value.type,'speak');
+    assert.equal(seq,cursor+1);
+    assert.equal(seq,c.version);
+    assert.notEqual(value.id,first.id);
+    assert.equal(value.zh,captionModel==='off'?'出かけよう。':'译文 出かけよう。');
+    assert(!c.control({action:'played',id:first.id}));
+    const empty=c.poll(seq);
+    ack(c,value);
+    assert.equal((await empty).value.type,'idle');
+    assert.equal(c.resume().length,action==='played'?1:0);
+  }
+});
+
+test('下一句仍在合成时保留空闲提示，上一句的晚到字幕不能覆盖新音频',async t=>{
+  const late=Promise.withResolvers(),next=Promise.withResolvers();
+  const {c,read}=make(t,{translate:s=>s==='一つ。'?late.promise:{out:'第二个。'},
+    voice:{close(){},async speak(s){return s==='一つ。'?clip:next.promise;}}});
+  c.start();spoken(c,1,'一つ。二つ。');
+  const first=await read(),idle=c.poll(c.version);
+  ack(c,first);
+  assert.equal((await idle).value.type,'idle');
+  const pending=c.poll(c.version);
+  next.resolve(clip);
+  const second=await pending;
+  assert.equal(second.value.type,'speak');assert.equal(second.value.zh,'第二个。');
+  late.resolve({out:'第一个。'});await tick();
+  assert.equal(c.version,second.seq);
+  ack(c,second.value);
+});
+
+test('预合成失败直接通知等待中的接听页，后续整句照常播放',async t=>{
+  const {c,read}=make(t,{voice:{close(){},async speak(s){
+    if(s==='二つ。')throw Error('voice');
+    return clip;
+  }}});
+  c.start();spoken(c,1,'一つ。二つ。');
+  const first=await read(),pending=c.poll(c.version);
+  ack(c,first);
+  const failed=await pending;
+  assert.deepEqual(failed.value,{type:'error',kind:'voice'});
+  assert.equal(failed.seq,c.version);
+  spoken(c,2,'三つ。');
+  const third=await read();assert.equal(third.zh,'译文 三つ。');ack(c,third);
+});
+
 test('on interruption, pending audio, translation, trailing fragments and invalid acknowledgments cannot return',async t=>{
   const obsolete=Promise.withResolvers(),pending=Promise.withResolvers();
   const {c,read}=make(t,{voice:{close(){},speak:(ja,tone,signal)=>{
