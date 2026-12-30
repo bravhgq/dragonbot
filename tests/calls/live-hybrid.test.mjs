@@ -167,6 +167,32 @@ test('预合成不播放未通过校验的台词，挂断、改口和无效回�
   }
 });
 
+test('中日预合成超时关停后保留原错误，不对已关闭的配音进程重发',async t=>{
+  for(const language of ['ja','zh'])for(const early of [true,false]){
+    const pending=Promise.withResolvers(),ready=Promise.withResolvers();
+    let calls=0;
+    async function render(){
+      calls++;await pending.promise;
+      voice.closed=true;
+      throw Object.assign(Error('timeout'),{code:'speech_timeout'});
+    }
+    const voice={ready:Promise.resolve(audio),speak:render,stream:render,close(){}};
+    const {c,next}=setup(t,{sight:{speech(){}},language,voice,streaming:language==='zh',
+      delegate:async({onVoiceDraft})=>{
+        onVoiceDraft({...text,done:true});
+        if(early){pending.resolve();await flush();}
+        ready.resolve();return text;
+      }});
+    c.start();confirm(c,(await next('speak')).id);
+    c.listen(fragment(1,'和我练习一下吧。'));
+    await ready.promise;await flush();
+    pending.resolve();
+    assert.equal((await next('error')).kind,'voice-timeout');
+    assert.equal(calls,1);assert.deepEqual(c.resume(),[]);
+    c.stop();
+  }
+});
+
 test('日语整句预合成与中文字幕生成重叠，字幕定稿前不播放，播完才记录中文记忆',async t=>{
   let now=0;
   t.mock.method(performance,'now',()=>now);

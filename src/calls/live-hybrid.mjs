@@ -214,6 +214,8 @@ function prepareMandarin(voice,signal){
   function take(line,tone){
     closed=true;
     if(!draft)return;
+    // 超时会关停工作进程，再发一次只会得到 cancelled，掩盖最初的错误。
+    if(draft.error&&voice.closed)throw draft.error;
     const {head,clip,stop}=draft;
     const rest=line.slice(head.length).trim();
     if(draft.error||tone!==draft.tone||!line.startsWith(head)||draft.done&&rest||
@@ -227,7 +229,7 @@ function prepareMandarin(voice,signal){
       const first=await draft.ready;
       if(signal.aborted)return;
       if(!first){
-        if(clip.chunks.length)throw draft.error;
+        if(clip.chunks.length||voice.closed)throw draft.error;
         return streamPcm(voice,line,tone,signal,header,update);
       }
       const tail=rest?await voice.stream(rest,tone,signal,draft.push):null;
@@ -259,17 +261,19 @@ function prepareJapanese(voice,signal){
         if(cancel.aborted)return;
         job.readyAt=performance.now();
         return sound;
-      }catch{return undefined;}
+      }catch(error){job.error=error;}
     })();
   }
   function take(line,tone){
     closed=true;
     if(!item)return;
+    if(item.error&&voice.closed)throw item.error;
     if(item.line!==line||item.tone!==tone){item.stop.abort();return;}
     return async()=>{
       const sound=await item.audio;
       if(sound){item.used=true;return sound;}
       signal.throwIfAborted();
+      if(item.error&&voice.closed)throw item.error;
       return voice.speak(line,tone,signal);
     };
   }
@@ -523,10 +527,10 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
       if(!validText(line,110)||!(chinese?/[\p{L}\p{N}]/u:/[ぁ-んァ-ヿ]/u).test(line)||
          !validText(result?.out,240)){failTurn('reply-format');return;}
       const spoken=chinese?mandarinLine(line):line.trim();
+      stage='voice';
       const prepared=draft?.take(spoken,result.tone);
       const clip=id();
       faces?.decide('output',spoken,clip,job.signal);
-      stage='voice';
       if(!prepared||!streaming)publish({type:'rendering'});
       const zh=chinese?spoken:result.out.trim();
       const reply={id:clip,line:spoken,pair:safe?{user:question,assistant:zh}:null,started:false};
