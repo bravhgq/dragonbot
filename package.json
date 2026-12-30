@@ -17,6 +17,7 @@
     "setup:memory": "node scripts/setup-memory.mjs --with-deps",
     "test:full": "node scripts/setup-memory.mjs --check && npm test",
     "doctor": "node scripts/doctor.mjs",
+    "bench:voice": "node scripts/bench-voice.mjs",
     "update": "\"更新 DragonBot.cmd\"",
     "check": "node scripts/source.mjs && npm test",
     "pack:source": "node scripts/source.mjs --zip"
