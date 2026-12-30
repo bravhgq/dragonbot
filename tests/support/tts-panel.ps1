@@ -235,6 +235,14 @@ $script:speechEngines.qwenAsr=$true
 Sync-CallCenter $false $true
 if($uiCenterHint.Text -match '安装' -or $uiCenterDescription.Text -notmatch 'Qwen3-ASR.*DeepSeek.*Breeze TTS 2'){throw 'wrong ASR availability'}
 if($uiAsrSettings.Visibility -ne 'Visible' -or $uiSenseLanguageRow.Visibility -ne 'Collapsed'){throw 'Qwen language or pause controls'}
+$script:stats.asrModel='auto'
+$script:speechEngines.asr=$true
+$script:stats.callSound='zh'
+Sync-CallCenter $false $true
+if($uiCenterDescription.Text -notmatch 'SenseVoice' -or $uiSenseLanguageRow.Visibility -ne 'Visible'){throw 'follow Chinese ASR'}
+$script:stats.callSound='ja'
+Sync-CallCenter $false $true
+if($uiCenterDescription.Text -notmatch 'Qwen3-ASR' -or $uiSenseLanguageRow.Visibility -ne 'Collapsed'){throw 'follow Japanese ASR'}
 $script:localAsrCall=$false
 $script:subscriptionCall=$true
 $script:stats.callSound='zh'

@@ -55,7 +55,7 @@ let cameraSlot,camTrack,camRequest=0,camEpoch=0,lens='user',camBusy='',sharing=f
 let videoSource='',pendingVideo=null,sharePreview;
 let cameraDefault=false,joinWithVideo=false;
 let subscription=false,sightJob,sightTiming,sightHint='',transcriptSeq=0;
-let localAsr=false,micBridge=null,asrPauseMs;
+let localAsr=false,micBridge=null,asrPauseMs,autoPause=false;
 let phaseHint='',camProblem='',playingId='';
 let topicClock,micLevel,remoteLevel,topicBusy=false,liveCue=null;
 let converted=false,vcStream=null,vcVoice='',vcOriginal=true,vcAvailable=false,vcLoading=null,vcPub='';
@@ -578,12 +578,12 @@ async function subscriptionView(version,on,screen,{activeMs=2500,idleMs=6000}={}
     for(let i=0;i<next.length;i++)delta+=Math.abs(next[i]-prior[i]);
     return delta/next.length>(asked?1.2:6);
   }
-  async function refresh(asked){
+  async function refresh(asked,inspect){
     const interval=asked?activeMs:idleMs;
-    if(!active()||performance.now()-checked<650||performance.now()-last<interval)return;
+    if(!active()||!inspect&&performance.now()-checked<650||performance.now()-last<interval)return;
     checked=performance.now();
     const next=await fingerprint();
-    if(!active()||!changed(next,asked))return;
+    if(!active()||!inspect&&!changed(next,asked))return;
     // Any new upload already sees the latest transcript. Discard its pending
     // speech trigger, even when a periodic or topic check got here first.
     clearTimeout(speechTimer);speechTimer=null;
@@ -594,14 +594,18 @@ async function subscriptionView(version,on,screen,{activeMs=2500,idleMs=6000}={}
     sightHint=result?.accepted?'':'这次没看清画面，稍后重试';
     note();
   }
-  function sample(asked=false){
-    return busy??=refresh(asked).finally(()=>{busy=null;});
+  function sample(asked=false,inspect=false){
+    return busy??=refresh(asked,inspect).finally(()=>{busy=null;});
   }
   // Coalesce partial words and keep one opportunity to inspect the latest
   // picture if the question arrived during inference or the cooldown.
-  function hear(){
-    if(speechTimer||!active())return;
-    const remaining=()=>Math.ceil(Math.max(last+activeMs,checked+650)-performance.now());
+  function hear(frameMs=0){
+    // 细节问题即使缩略图相同也可以重拍一次，仍受分享版本、用户间隔和单次请求限制。
+    const inspect=Number.isFinite(frameMs)&&frameMs>0;
+    if(!active()||speechTimer&&!inspect)return;
+    if(inspect)clearTimeout(speechTimer);
+    const expires=performance.now()+Math.min(frameMs,5000);
+    const remaining=()=>Math.ceil((inspect?last+activeMs:Math.max(last+activeMs,checked+650))-performance.now());
     async function check(){
       const pending=speechTimer;
       if(busy)await busy;
@@ -609,10 +613,11 @@ async function subscriptionView(version,on,screen,{activeMs=2500,idleMs=6000}={}
       speechTimer=null;
       if(!active())return;
       const delay=remaining();
+      if(inspect&&performance.now()+Math.max(0,delay)>=expires)return;
       if(delay>0){speechTimer=setTimeout(check,delay);return;}
-      await sample(true);
+      await sample(true,inspect);
     }
-    speechTimer=setTimeout(check,Math.max(300,remaining()));
+    speechTimer=setTimeout(check,inspect?0:Math.max(300,remaining()));
   }
   sightJob={sample,hear,close(){
     clearTimeout(timer);clearTimeout(speechTimer);cancel.abort();prior=null;probe.width=probe.height=0;
@@ -649,6 +654,16 @@ function stopReply(){
   }
   show('play',false);
 }
+// 起声先让出音量，等本地识别和回声过滤确认后才中断。短暂噪声不会取消播放或写入记忆。
+function duckSpeech(talking){
+  const gain=localAudio?.gain;
+  if(!localAsr||!gain||!ctx)return;
+  const now=ctx.currentTime,level=gain.value??1;
+  gain.cancelScheduledValues?.(now);
+  gain.setValueAtTime(level,now);
+  if(!talking)gain.setValueAtTime(level,now+.12);
+  gain.linearRampToValueAtTime(talking?0.32:1,now+(talking?0.035:0.28));
+}
 function caller(e){
   if(converted){
     // Chinese recognition can finish a syllable just after the first
@@ -674,7 +689,7 @@ async function speakLocal(m){
   if(m.end<acceptedEnd&&acceptedEnd>=0){void action({action:'skipped',id:m.id});return;}
   stopReply();playingId=m.id;
   // Track a Breeze clip through resume, decode and the began acknowledgement.
-  if(m.breeze&&window.AstraBreeze)wholeBreeze={node:null};
+  if((m.breeze||localAsr)&&window.AstraBreeze)wholeBreeze={node:null};
   const valid=()=>own===serial&&playingId===m.id&&mode()==='active';
   try{
     if(!ctx)throw new Error('no audio');
@@ -697,6 +712,7 @@ async function speakLocal(m){
       node.connect(localAudio);
     }else localAudio=node;
     localAudio.connect(ctx.destination);recorder?.tap(localAudio);observeVoice(localAudio);
+    if(localAsr&&micBridge?.talking)duckSpeech(true);
     node.onended=async()=>{
       if(!valid())return;
       node.disconnect();
@@ -777,12 +793,14 @@ function receiveBreeze(m,own){
       }
     });
     localAudio=breeze.bus;recorder?.tap(localAudio);observeVoice(localAudio);
+    if(localAsr&&micBridge?.talking)duckSpeech(true);
     if(ctx.state!=='running')ctx.resume().catch(()=>{});
     breeze.push(m);
   }catch{skip();}
 }
 function handleLocal(m,own){
   if(m.timing)window.AstraTiming?.arrived(m.timing.seq);
+  if(m.liveTiming)window.AstraTiming?.received?.(m);
   if(m.type==='pcm'){topicBusy=false;receiveBreeze(m,own);return;}
   if((breeze||wholeBreeze)&&m.type!=='subtitle'&&m.type!=='listening')stopReply();
   if(!m.topic)actor?.phase(m.type);
@@ -803,7 +821,7 @@ function handleLocal(m,own){
       stopReply();
       if(typeof m.heard==='string'&&Number.isFinite(m.end)){
         if(localAsr){
-          sightJob?.hear();
+          if(m.inspect&&m.inspect===camEpoch)sightJob?.hear(m.frameMs);
           const e={type:'session.input_transcript.delta',delta:m.delta??m.heard,start_ms:Math.max(0,m.end-400),end_ms:m.end};
           if(!muted&&topics.hear(e))syncTopics();
           actor?.event(e,'deep');
@@ -840,20 +858,30 @@ function handleLocal(m,own){
   }
 }
 async function pollLocal(own){
-  let failures=0,failedAt=0;
+  let failures=0,failedAt=0,ahead;
+  const read=after=>post('next',{control,after},14500);
   while(own===serial&&mode()==='active'&&hybrid){
     try{
-      const r=await post('next',{control,after:rx},14500);
+      const r=await (ahead??read(rx));
+      ahead=null;
       if(own!==serial||mode()!=='active')return;
       if(!r.packet){if(failures)voiceStatus('');failures=0;failedAt=0;continue;}
-      if(r.seq<=rx)throw new Error('stale');
+      if(!Number.isSafeInteger(r.seq)||r.seq<=rx)throw new Error('stale');
       const buf=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes64(r.packet.iv),additionalData:aad('reply:'+r.seq)},
         relayKey,bytes64(r.packet.box));
       if(own!==serial||mode()!=='active')return;
-      handleLocal(JSON.parse(new TextDecoder().decode(buf)),own);
+      const message=JSON.parse(new TextDecoder().decode(buf));
+      // 先验证当前包再请求下一包，让网络传输和手机端 PCM 解码、调度重叠。
+      // 始终只保留一个读取请求，处理成功后才正式推进重试游标。
+      if(localAsr&&message.type==='pcm'&&!message.done){
+        ahead=read(r.seq);
+        ahead.catch(()=>{});
+      }
+      handleLocal(message,own);
       rx=r.seq;failures=0;failedAt=0;
     }catch(e){
       if(own!==serial||mode()!=='active')return;
+      if(ahead){pendingRead?.abort();ahead=null;}
       if(e.status===403||e.status===410)return finish('通话已结束');
       failedAt||=Date.now();
       if(Date.now()-failedAt>25500)return finish('通话中断了');
@@ -986,6 +1014,7 @@ function notifyStop(){
   fetch('/api/end',{method:'POST',headers:{'Content-Type':'application/json'},body,keepalive:true}).catch(()=>{});
 }
 function release(){
+  clearInputCheck();
   window.AstraTiming?.finish();
   leaveFullscreen();
   pendingRecording='off';
@@ -1228,12 +1257,13 @@ async function startConversion(){
 }
 function activateCall(){
   if(mode()!=='dialing')return;
-  if($('callTiming').checked)window.AstraTiming?.begin(ctx,localAsr,localStream,speaker);
+  if($('callTiming').checked)window.AstraTiming?.begin(ctx,localAsr,localStream,speaker,selection);
   micBridge?.enable(!muted);
   clearTimeout(timeout);
   started=beat=Date.now();
   captions=hybrid;$('ccButton').setAttribute('aria-pressed',String(captions));
   setMode('active',talkingStatus());note();watchQuiet();
+  monitorInput();
   const planned=pendingRecording;pendingRecording='off';
   if(document.visibilityState==='visible'){
     if(planned!=='off')recorder?.startOnAnswer(planned==='video'&&!canRecordVideo?'audio':planned);
@@ -1306,7 +1336,8 @@ async function attachMicrophone(own,stream){
     if(own!==serial)return;
     if(reason==='asr'||reason==='audio')return finish('本地识别中断','请在电脑上检查识别组件后再拨打。');
     if(valid())voiceStatus('语音片段没能送达，请再说一次');
-  },asrPauseMs,$('callTiming').checked?window.AstraTiming?.boundary:undefined);
+  },asrPauseMs,$('callTiming').checked?window.AstraTiming?.boundary:undefined,
+  {autoPause,activity:talking=>{if(own===serial)duckSpeech(talking);}});
   if(own!==serial)bridge.close();else micBridge=bridge;
 }
 async function dial(fromWake=false){
@@ -1333,9 +1364,7 @@ async function dial(fromWake=false){
     // Load the local recorder code while the microphone is being opened.
     // Recording itself still waits for an accepted, visible call.
     if(pendingRecording!=='off')recorder?.prepare(ctx);
-    const stream=await navigator.mediaDevices.getUserMedia({video:false,audio:{
-      echoCancellation:true,noiseSuppression:true,autoGainControl:true
-    }});
+    const stream=await callMicrophone(own);
     if(own!==serial){stream.getTracks().forEach(t=>t.stop());return;}
     localStream=stream;
     clearTimeout(timeout);
@@ -1398,7 +1427,7 @@ async function dial(fromWake=false){
     statusLine('正在接通…');
     control=newControl();
     const request={sdp,token,control,mode:selection,pub,remember:$('remember').checked};
-    if(localAsr&&window.AstraTiming&&$('callTiming').checked)request.callTiming=true;
+    if((localAsr||selection==='ja'||selection==='zh')&&window.AstraTiming&&$('callTiming').checked)request.callTiming=true;
     if(selection==='zh'&&window.AstraBreeze)request.breezeStreaming=true;
     if(localAsr)request.localAsr=true;
     if(actor?.visible)request.avatarMode=reduced?'reduced':'full';
@@ -1445,6 +1474,94 @@ async function dial(fromWake=false){
     sessionFailure(e);
   }
 }
+// 桌面通话选取真实的输入端点。设备信息只在本页内使用，手机沿用原来的浏览器选择。
+const isFreeClip=label=>/free\s*clip/i.test(label||'');
+const isVirtualInput=label=>/网易虚拟|netease.*virtual|立体声混音|stereo mix/i.test(label||'');
+async function desktopInputs(){
+  try{
+    const devices=await navigator.mediaDevices.enumerateDevices();
+    return devices.filter(d=>d.kind==='audioinput'&&d.label&&d.deviceId&&!['default','communications'].includes(d.deviceId));
+  }catch{return [];}
+}
+async function displayInputs(known){
+  if(!desktop||!navigator.mediaDevices?.enumerateDevices)return;
+  const select=$('inputChoice');
+  if(!select||!select.options)return;
+  const inputs=known??await desktopInputs();
+  if(!inputs.length)return;
+  const selected=select.value;
+  while(select.options.length>2)select.remove(2);
+  for(const d of inputs){
+    const option=document.createElement('option');
+    option.value=d.deviceId;
+    option.textContent=d.label;
+    select.appendChild(option);
+  }
+  const preferred=inputs.find(d=>isFreeClip(d.label));
+  select.options[0].textContent=preferred?'自动 · HUAWEI FreeClip':'自动选择';
+  select.value=selected==='browser'||inputs.some(d=>d.deviceId===selected)?selected:'auto';
+  show('inputSetting',true);
+}
+async function callMicrophone(own){
+  const open=id=>navigator.mediaDevices.getUserMedia({video:false,audio:{
+    echoCancellation:true,noiseSuppression:true,autoGainControl:true,
+    ...(id?{deviceId:{exact:id}}:{})
+  }});
+  if(!navigator.mediaDevices.enumerateDevices||!desktop)return open();
+  const choice=$('inputChoice')?.value;
+  if(choice==='browser')return open();
+  if(choice&&choice!=='auto')return open(choice);
+  const inputs=await desktopInputs();
+  if(own!==serial)throw Error('cancelled');
+  const free=inputs.find(d=>isFreeClip(d.label));
+  if(free)return open(free.deviceId);
+  // 首次授权前浏览器可能隐藏设备标签。若首条轨道来自虚拟设备，先停用再选耳机。
+  const stream=await open();
+  const track=stream.getAudioTracks()[0];
+  if(own!==serial||!isVirtualInput(track?.label))return stream;
+  // 设备枚举期间也允许挂断立即释放临时轨道。
+  localStream=stream;
+  let list;
+  try{list=await desktopInputs();}
+  finally{
+    stream.getTracks().forEach(t=>t.stop());
+    if(localStream===stream)localStream=null;
+  }
+  if(own!==serial)throw Error('cancelled');
+  const actual=list.find(d=>isFreeClip(d.label));
+  if(actual)return open(actual.deviceId);
+  await displayInputs(list);
+  throw Error('virtual-input');
+}
+let inputCheck;
+function clearInputCheck(){
+  if(!inputCheck)return;
+  clearInterval(inputCheck.timer);
+  inputCheck.level?.close();
+  inputCheck=null;
+  show('inputMonitor',false);
+}
+function monitorInput(){
+  clearInputCheck();
+  if(!desktop)return;
+  const track=localStream?.getAudioTracks()[0];
+  const label=track?.label;
+  if(!label||!$('inputMonitor'))return;
+  const level=window.AstraLevel?.(ctx,localStream);
+  say('inputDevice',isFreeClip(label)?'HUAWEI FreeClip':label);
+  show('inputMonitor',true);
+  let until=0;
+  const update=()=>{
+    const now=Date.now();
+    if(!muted&&level?.audible())until=now+550;
+    const available=!muted&&track.enabled!==false&&!track.muted;
+    const heard=available&&now<until;
+    $('inputMonitor').dataset.heard=heard?'yes':'no';
+    say('inputSignal',muted?'已静音':!available?'输入暂停':heard?'有输入':level?'等待声音':'已连接');
+  };
+  inputCheck={level,timer:setInterval(update,120)};
+  update();
+}
 function sessionFailure(e){
   if(e.status===410)return finish('邀请已失效或已使用');
   if(e.reason==='asr')return finish('本地识别启动失败','请在电脑上检查本地识别组件，再重新拨打。');
@@ -1462,6 +1579,8 @@ function sessionFailure(e){
     quota:'通话 API 暂时受限，请检查额度或稍后再试',service:'通话服务暂时不可用'})[e.reason]||'这次没能接通');
 }
 function desktopError(e){
+  if(e.message==='virtual-input')return '当前输入是虚拟设备。请连接 FreeClip，或在麦克风列表选择实际使用的设备。';
+  if(e.name==='OverconstrainedError')return '所选麦克风不可用，请重新连接耳机或改选其他麦克风。';
   if(e.message==='gesture')return '浏览器需要你点一下「开始语音通话」才能打开声音。';
   if(e.name==='NotFoundError'||e.message==='microphone')return '没找到麦克风。接上带麦克风的摄像头或耳机后，再点开始。';
   if(e.name==='NotAllowedError')return '请在浏览器和 Windows 中允许使用麦克风，再点开始。';
@@ -1517,6 +1636,7 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pageshow',tick);
 function desktopLayout(lifetime){
   desktop=true;
+  void displayInputs();
   sharePreview=window.AstraSharePreview();
   document.body.dataset.device='desktop';
   document.title=cameraDefault?displayName+' · 视频通话':displayName+' · 语音通话';
@@ -1548,6 +1668,7 @@ async function init(){
       show('timingPreference',true);
     }
     asrPauseMs=localAsr?result.asrPauseMs:undefined;
+    autoPause=localAsr&&result.autoPause===true;
     sightTiming=subscription||localAsr?result.sightTiming:undefined;
     labelCompanion(result.companionName);
     expiry=Date.now()+result.remaining;

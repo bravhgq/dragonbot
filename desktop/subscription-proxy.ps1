@@ -6,6 +6,119 @@ $script:proxyServices=@{
     subscription=$uiProxySubscription;api=$uiProxyApi;deepseek=$uiProxyDeepSeek;custom=$uiProxyCustom
 }
 
+# 程序路径和指纹只由本机选取，不从可拷贝的代理地址配置或模型回复读取。
+$script:proxyProgram=$null
+$script:proxyProgramDirty=$false
+$script:proxyProgramProblem=''
+$script:proxyStrictEdited=$false
+function Get-ProxyListener([string]$address){
+    if($address.Trim() -notmatch '^(?:https?://)?(localhost|127(?:\.[0-9]{1,3}){3}|\[::1\]):([0-9]{1,5})$'){return}
+    $node=$Matches[1];$port=[int]$Matches[2]
+    if($port -lt 1 -or $port -gt 65535){return}
+    if($node -eq 'localhost'){$addresses=@([Net.IPAddress]::Loopback,[Net.IPAddress]::IPv6Loopback)}
+    else{
+        try{$ip=[Net.IPAddress]::Parse($node.Trim('[',']'))}catch{return}
+        if(![Net.IPAddress]::IsLoopback($ip)){return}
+        $addresses=@($ip)
+    }
+    return @{addresses=$addresses;port=$port}
+}
+function Test-DragonSubscriptionListener($listener){
+    foreach($ip in $listener.addresses){
+        $tcp=$null
+        try{
+            $tcp=[Net.Sockets.TcpClient]::new($ip.AddressFamily)
+            if($tcp.ConnectAsync($ip,[int]$listener.port).Wait(250) -and $tcp.Connected){return $true}
+        }catch{}finally{if($tcp){$tcp.Dispose()}}
+    }
+    return $false
+}
+function Get-ProxyProgramHash([string]$path){
+    if($path -notmatch '^[A-Za-z]:\\[^:*?"/<>|]+\.exe$' -or [IO.Path]::GetFullPath($path) -cne $path){throw 'path'}
+    $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
+    if($drive.DriveType -ne 'Fixed'){throw 'drive'}
+    $file=[IO.FileInfo]::new($path)
+    if(!$file.Exists){throw 'missing'}
+    if($file.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'link'}
+    for($entry=$file.Directory;$entry;$entry=$entry.Parent){
+        if($entry.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'link'}
+    }
+    return (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+}
+function Test-ApprovedProxyProgram($program){
+    return (Get-ProxyProgramHash $program.path) -eq $program.sha256
+}
+function Start-DragonLoginProxy {
+    try{
+        $appFile=Join-Path $dir 'subscription-proxy-app.dpapi'
+        if([IO.File]::Exists($appFile)){
+            $program=Read-Login $appFile
+            if($program.version -ne 1){throw 'format'}
+            if($program.path){
+                if($program.path -isnot [string] -or $program.sha256 -notmatch '^[0-9a-f]{64}$'){throw 'format'}
+                $script:proxyProgram=$program
+            }
+        }
+    }catch{$script:proxyProgramProblem='无法读取代理程序，请重新选择或取消联动。';return}
+    try{
+        $proxyFile=Join-Path $dir 'subscription-proxy.json'
+        if(![IO.File]::Exists($proxyFile)){return}
+        $cfg=[IO.File]::ReadAllText($proxyFile)|ConvertFrom-Json
+        if($cfg.mode -cne 'manual' -or ($cfg.services -and $true -notin $cfg.services.psobject.properties.Value)){return}
+        $listener=Get-ProxyListener $cfg.address
+        if(!$listener){return}
+        if(!$script:proxyProgram -and !($Background -and $cfg.strictSubscription -eq $true -and (!$cfg.services -or $cfg.services.subscription))){return}
+        if(Test-DragonSubscriptionListener $listener){return}
+        if($script:proxyProgram){
+            $exe=$script:proxyProgram.path
+            if(!(Test-ApprovedProxyProgram $script:proxyProgram)){
+                $script:proxyProgramProblem='代理程序已变更，未启动。确认更新来源后请重新选择。'
+                return
+            }
+            $processName=[WildcardPattern]::Escape([IO.Path]::GetFileNameWithoutExtension($exe))
+            $running=Get-Process -Name $processName -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe}
+            if(!$running){
+                Start-Process -FilePath $exe -WorkingDirectory ([IO.Path]::GetDirectoryName($exe)) -WindowStyle Hidden -ErrorAction Stop
+            }
+        }
+        $until=[datetime]::UtcNow.AddSeconds(12)
+        do{
+            Start-Sleep -Milliseconds 300
+            if(Test-DragonSubscriptionListener $listener){return}
+        }while([datetime]::UtcNow -lt $until)
+        $script:proxyProgramProblem='代理端口暂未就绪，请确认程序已启动并核对端口。'
+    }catch{
+        # 启动失败时保留原设置，订阅是否可连接仍由严格代理策略控制。
+        $script:proxyProgramProblem='代理程序无法启动，请核对程序和端口后重新选择。'
+    }
+}
+function Update-ProxyLauncher {
+    $local=$uiProxyManual.IsChecked -and (Get-ProxyListener $uiProxyAddress.Text)
+    $selected=[bool]$script:proxyProgram
+    $uiProxyLauncher.Visibility=if($uiProxyManual.IsChecked -or $selected -or $script:proxyProgramProblem){'Visible'}else{'Collapsed'}
+    $uiProxyChooseProgram.IsEnabled=$local
+    $uiProxyClearProgram.IsEnabled=$selected -or $script:proxyProgramProblem
+    $uiProxyProgramName.Text=if($selected){[IO.Path]::GetFileName($script:proxyProgram.path)}else{'可选 · 未选择代理程序'}
+    $uiProxyProgramName.ToolTip=if($selected){$script:proxyProgram.path}else{$null}
+    $uiProxyProgramHint.Text=if($script:proxyProgramProblem){$script:proxyProgramProblem}
+        elseif(!$local){'仅手动填写本机回环地址后可联动，例如 127.0.0.1:7890。其他模式不启动程序。'}
+        else{'保存后，下次打开 DragonBot 时若本机代理端口未就绪，会启动所选程序。请仅选择信任的程序，更新后需重新选择。'}
+}
+function Select-ProxyProgram {
+    $dialog=[Microsoft.Win32.OpenFileDialog]::new()
+    $dialog.Title='选择信任的本机代理程序'
+    $dialog.Filter='Windows 应用程序 (*.exe)|*.exe'
+    $dialog.CheckFileExists=$true
+    if(!$dialog.ShowDialog($window)){return}
+    try{
+        $hash=Get-ProxyProgramHash $dialog.FileName
+        $script:proxyProgram=@{version=1;path=$dialog.FileName;sha256=$hash}
+        $script:proxyProgramProblem=''
+        $script:proxyProgramDirty=$true
+        Edit-SubscriptionProxy
+    }catch{Set-ProxyStatus '请选择本机固定磁盘上的 .exe 程序，不支持网络路径或链接。' $true}
+}
+
 function Set-ProxyStatus([string]$message,[bool]$problem=$false){
     $script:proxyTestShown=$script:proxyJob.action -eq 'proxyTest'
     $uiProxyStatus.Text=$message
@@ -16,6 +129,9 @@ function Update-ProxyNotice {
     $target=$uiProxyTarget.SelectedItem.Tag
     if($target -notin 'subscription','api'){return}
     $prefix=if($uiProxyOff.IsChecked -or !$script:proxyServices[$target].IsChecked){'本次在应用内直连。'}else{''}
+    if($target -eq 'subscription' -and $uiProxyStrict.IsChecked){
+        $prefix=if($prefix){'订阅必须走代理，当前设置会阻止连接。'}else{'订阅只走代理。'}
+    }
     if($target -eq 'api'){
         $uiProxyNotice.Text=$prefix+'仅检测 HTTPS 连接，不发送密钥、不调用模型，也不会保存设置。'
         $uiProxyTest.ToolTip='使用当前设置检查 OpenAI API 是否可达，不发送密钥。'
@@ -33,6 +149,8 @@ function Test-ProxyAddress([string]$address){
 function Edit-SubscriptionProxy {
     $uiProxyField.Visibility=if($uiProxyManual.IsChecked){'Visible'}else{'Collapsed'}
     $uiProxyScope.IsEnabled=!$uiProxyOff.IsChecked
+    $uiProxyScopeNotice.Text=if($uiProxyStrict.IsChecked){'订阅只走代理。若代理不可用，订阅连接将停止。其他未勾选的服务直连。'}else{'未勾选的服务将直连。'}
+    Update-ProxyLauncher
     Update-ProxyNotice
     if($script:proxySync){return}
     $script:proxyDirty=$true
@@ -57,6 +175,16 @@ function Start-SubscriptionProxy([string]$action){
         $services=@{}
         foreach($key in $script:proxyServices.Keys){$services[$key]=[bool]$script:proxyServices[$key].IsChecked}
         $request.proxy=@{mode=$mode;address=$address;services=$services}
+        # 初次读取被编辑打断时，只有用户明确改过此开关才传递关闭指令。
+        if($uiProxyStrict.IsChecked -or $script:proxyStrictEdited){
+            $request.proxy.strictSubscription=[bool]$uiProxyStrict.IsChecked
+        }
+        if($uiProxyStrict.IsChecked){
+            if(($action -eq 'proxySave' -or [string]$uiProxyTarget.SelectedItem.Tag -eq 'subscription') -and ($mode -eq 'off' -or !$services.subscription)){
+                Set-ProxyStatus '本机订阅只走代理，请勾选订阅并选择手动或自动代理。' $true
+                return
+            }
+        }
         if($action -eq 'proxyTest'){
             $request.target=[string]$uiProxyTarget.SelectedItem.Tag
             if($request.target -notin 'subscription','api'){Set-ProxyStatus '请先选择检测目标。' $true;return}
@@ -73,7 +201,7 @@ function Start-SubscriptionProxy([string]$action){
     $job.action=$action
     if($action -eq 'proxyTest'){
         $job.target=$request.target
-        $job.until=[datetime]::UtcNow.AddSeconds(35)
+        $job.until=[datetime]::UtcNow.AddSeconds(55)
         $uiProxyTarget.IsEnabled=$false
     }
     $uiProxySave.IsEnabled=$false
@@ -126,6 +254,7 @@ function Complete-SubscriptionProxy {
                 'access' {'OpenAI API 拒绝访问，请检查当前网络出口和服务可用性。'}
                 'limit' {'OpenAI API 当前限流，请稍后再试。'}
                 'service' {'OpenAI API 暂时无法正常响应，请稍后再试。'}
+                'proxy' {'订阅必须走代理，请检查本机代理软件和代理地址。'}
                 'connection' {'连接失败，请检查网络和代理设置。'}
                 'timeout' {'连接超时，请检查网络和代理设置。'}
                 'unsupported' {'Codex 不支持这项请求，请检查版本与订阅权限。'}
@@ -149,18 +278,37 @@ function Complete-SubscriptionProxy {
         if($mode -notin 'auto','manual','off'){throw 'format'}
         $address=if($mode -eq 'manual'){[string]$result.proxy.address}else{''}
         if($mode -eq 'manual' -and !(Test-ProxyAddress $address)){throw 'format'}
+        $strict=[bool]$result.proxy.strictSubscription
+        if($strict -and ($mode -eq 'off' -or $result.proxy.services.subscription -eq $false)){
+            $route='已关闭订阅代理，订阅连接将被阻止'
+        }elseif($strict -and $result.source -eq 'direct'){
+            $route='未检测到代理，订阅连接将被阻止'
+        }
         $services=$result.proxy.services
         if(!$result.proxy.PSObject.Properties['services']){
             $services=@{subscription=$true;api=$true;deepseek=$false;custom=$false}
         }
         foreach($key in $script:proxyServices.Keys){if($services.$key -isnot [bool]){throw 'format'}}
+        if($job.action -eq 'proxySave' -and $script:proxyProgramDirty){
+            try{
+                $record=if($script:proxyProgram){$script:proxyProgram}else{@{version=1}}
+                Save-Login $record (Join-Path $dir 'subscription-proxy-app.dpapi')
+                $script:proxyProgramDirty=$false
+            }catch{
+                Set-ProxyStatus '代理地址已保存。程序联动保存失败，仍沿用之前的程序设置。' $true
+                return
+            }
+        }
         $script:proxySync=$true
+        $uiProxyStrict.IsChecked=$strict
+        $script:proxyStrictEdited=$false
         $uiProxyAddress.Text=$address
         foreach($key in $script:proxyServices.Keys){$script:proxyServices[$key].IsChecked=$services.$key}
         $button=switch($mode){'manual' {$uiProxyManual} 'off' {$uiProxyOff} 'auto' {$uiProxyAuto}}
         $button.IsChecked=$true
+        Edit-SubscriptionProxy
         $script:proxyDirty=$false
-        if($mode -ne 'off' -and $true -notin $script:proxyServices.Values.IsChecked){$route='未勾选服务，全部在应用内直连'}
+        if(!$strict -and $mode -ne 'off' -and $true -notin $script:proxyServices.Values.IsChecked){$route='未勾选服务，全部在应用内直连'}
         if($job.action -eq 'proxySave'){$route="已保存 · $route"}
         Set-ProxyStatus $route ($result.source -eq 'unsupported')
     }catch{
@@ -170,6 +318,15 @@ function Complete-SubscriptionProxy {
         Stop-SubscriptionProxy
     }
 }
+$uiProxyStrict.Add_Checked({if(!$script:proxySync){$script:proxyStrictEdited=$true};Edit-SubscriptionProxy})
+$uiProxyStrict.Add_Unchecked({if(!$script:proxySync){$script:proxyStrictEdited=$true};Edit-SubscriptionProxy})
+$uiProxyChooseProgram.Add_Click({Select-ProxyProgram})
+$uiProxyClearProgram.Add_Click({
+    $script:proxyProgram=$null
+    $script:proxyProgramProblem=''
+    $script:proxyProgramDirty=$true
+    Edit-SubscriptionProxy
+})
 foreach($button in $uiProxyAuto,$uiProxyManual,$uiProxyOff){$button.Add_Checked({Edit-SubscriptionProxy})}
 foreach($box in $script:proxyServices.Values){
     $box.Add_Checked({Edit-SubscriptionProxy})

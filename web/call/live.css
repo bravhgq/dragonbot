@@ -464,3 +464,12 @@ body[data-companion] .callName{max-width:24vw;overflow:hidden;white-space:nowrap
   #timingSummary{font-size:13px}
   #timingPreference{min-height:36px}
 }
+#inputSetting:not([hidden]),#inputMonitor:not([hidden]){display:flex;align-items:center;gap:10px}
+#inputSetting{justify-content:space-between;min-height:46px;font-size:14px}
+#inputChoice{max-width:66%;min-width:0;font:inherit;color:#eceafc;background:#252644;border:1px solid #c4bdf655;border-radius:10px;padding:6px 9px;text-overflow:ellipsis;color-scheme:dark}
+#inputMonitor{justify-content:center;color:#d1ceeb;font-size:13px;line-height:20px;margin:0 auto 8px}
+#inputDevice{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:70%}
+#inputSignal{white-space:nowrap}
+#inputSignal::before{content:'';display:inline-block;vertical-align:2px;width:7px;height:7px;border-radius:50%;margin-right:5px;background:#a9a5c6}
+#inputMonitor[data-heard=yes] #inputSignal{color:#91f3c9}
+#inputMonitor[data-heard=yes] #inputSignal::before{background:#74e6ad;box-shadow:0 0 8px #74e6ad90}

@@ -56,7 +56,7 @@ test('Only a public topic ID can select a fixed query, and all requested interes
       queries.add(browseQuery(choice.id,[choice]));
     }
   }
-  for(const theme of ['ai','math','space','meme','tech','scifi','game','odd'])assert.ok(all.has(theme));
+  for(const theme of ['ai','math','space','meme','tech','scifi','game','odd','sound','robot','anime','tools'])assert.ok(all.has(theme));
   assert.equal(queries.size,all.size);
   const topics=browseTopics(data,[{user:'我的私事 abc123，最近喜欢玩游戏',assistant:'ignored'}],at(10));
   assert.equal(topics[0].id,'game');
@@ -67,6 +67,7 @@ test('Only a public topic ID can select a fixed query, and all requested interes
   assert.doesNotMatch(browseQuery('game',topics),/abc123|私事/);
   data.browseHistory=['game'];
   assert.ok(!browseTopics(data,[],at(10)).some(t=>t.id==='game'));
+  assert.equal(shareKey(article('https://observatory.example.org/search?q=photo'),data,[]),'');
 });
 
 test('Proactive search forwards only a local topic and time, sends one verified site and waits across restarts',async()=>{
@@ -84,7 +85,7 @@ test('Proactive search forwards only a local topic and time, sends one verified 
   const summary=x.states.at(-1);
   assert.equal(summary.calls,3);assert.equal(summary.tokens,57);
   assert.equal(summary.pushed,1);assert.equal(summary.pushLimit,6);
-  assert.equal(summary.browsed,1);assert.equal(summary.browseLimit,3);
+  assert.equal(summary.browsed,1);assert.equal(summary.browseLimit,6);
   assert.equal(summary.name,'sent');assert.equal(summary.waiting,true);
   assert.doesNotMatch(JSON.stringify(x.states),/私人线索|恒星|example.org|壁纸/);
   assert.equal(x.data().previous,x.sent[0].s);
@@ -131,16 +132,16 @@ test('Active browsing respects all modes, owner opt-outs and trial messages, inc
   assert.equal(z.queries.length,0);assert.equal(z.data().browsed,0);
 });
 
-test('At most three browsing attempts a day even on failed web requests, independent of regular messages',async()=>{
+test('主动浏览每天最多六次，失败也占用机会，普通消息仍可发送',async()=>{
   let network=0;
   const x=setup({
     ask:async(_h,_t,c)=>c.browseTopics?{out:'',browse:c.browseTopics[0].id}:{out:'这回不用查，记得那杯奶茶吗？'},
     search:async()=>{network++;throw Error('offline');}
   });
-  for(const h of [10,12,14,16]){x.clock(at(h));await x.tick();x.boot();}
-  assert.equal(network,3);assert.equal(x.data().browsed,3);
+  for(const h of [10,12,14,16,18,20,22]){x.clock(at(h));await x.tick();x.boot();}
+  assert.equal(network,6);assert.equal(x.data().browsed,6);
   assert.equal(x.sent.length,1);assert.equal(x.data().pushed,1);
-  assert.equal(new Set(x.data().browseHistory).size,3);
+  assert.equal(new Set(x.data().browseHistory).size,6);
   assert.equal(x.sent[0].s,'这回不用查，记得那杯奶茶吗？');
 });
 

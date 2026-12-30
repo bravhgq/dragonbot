@@ -7,7 +7,7 @@ import {join} from 'node:path';
 export const subscriptionEfforts=['none','minimal','low','medium','high','xhigh','max','ultra','persistent'];
 export const apiEfforts=['','none','minimal','low','medium','high','xhigh','max'];
 export const validWindow=n=>Number.isSafeInteger(n)&&n>=8192&&n<=2_000_000;
-export function readModelCatalog(file=join(homedir(),'.codex','models_cache.json')){
+export function readModelCatalog(file=join(homedir(),'.codex','models_cache.json'),{visibleText=false}={}){
   const result=new Map();
   try{
     const stat=statSync(file);
@@ -15,6 +15,8 @@ export function readModelCatalog(file=join(homedir(),'.codex','models_cache.json
     const {models}=JSON.parse(readFileSync(file,'utf8'));
     if(Array.isArray(models))for(const model of models){
       if(typeof model?.slug!=='string')continue;
+      if(visibleText&&(model.visibility!=='list'||model.hidden||
+        !Array.isArray(model.input_modalities)||!model.input_modalities.includes('text')))continue;
       result.set(model.slug,{
         window:model.context_window,maxWindow:model.max_context_window,
         efforts:effortList(model.supported_reasoning_levels)

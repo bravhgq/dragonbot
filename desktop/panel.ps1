@@ -59,6 +59,21 @@ if(!$locked){
     $mutex.Dispose()
     return
 }
+# 让任务栏以 DragonBot 识别面板，独立于其他 PowerShell 窗口。便携版按数据目录区分。
+function Initialize-DragonTaskbar([string]$instance){
+    try{
+        if(!('DragonBot.Taskbar' -as [type])){
+            Add-Type -Namespace DragonBot -Name Taskbar -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+public static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
+'@
+        }
+        [void][DragonBot.Taskbar]::SetCurrentProcessExplicitAppUserModelID('Silverdragon003.DragonBot'+$instance)
+    }catch{
+        # 受限环境仍可用窗口和托盘图标。
+    }
+}
+Initialize-DragonTaskbar $instance
 $markup=[IO.File]::ReadAllText((Join-Path $root 'panel.xaml'))
 $window=[Windows.Markup.XamlReader]::Parse($markup)
 foreach($node in ([xml]$markup).SelectNodes('//*[@Name]')){
@@ -176,7 +191,7 @@ function Write-State([string]$phase) {
         [IO.File]::WriteAllText($info,($record | ConvertTo-Json -Compress),$utf8)
     } catch {}
 }
-$script:statNames='handled','bubbles','multiReply','webMode','searches','searchEngine','exaCalls','webCalls','calls','tokens','notes','turns','contextTurns','contextChars','contextWindow','contextTrigger','estimatedHistory','summaryTurns','compressions','lastInput','lastCached','lastWritten','lastTurns','lastMode','allInput','allCached','allWritten','temporary','summaryFailed','retrieval','hits','proactive','waiting','pushed','pushLimit','browsed','browseLimit','browseEnabled','result','code','browsePreference','voiceChoice','callMode','cameraMode','autoRecord','hasSilver','hasFrost','hasSugar','biliEnabled','biliSharing','biliReplies','biliComments','biliCount'
+$script:statNames='handled','bubbles','multiReply','webMode','searches','searchEngine','deepSearch','subscriptionStage','subscriptionAttempts','exaCalls','webCalls','calls','tokens','notes','turns','contextTurns','contextChars','contextWindow','contextTrigger','estimatedHistory','summaryTurns','compressions','lastInput','lastCached','lastWritten','lastTurns','lastMode','allInput','allCached','allWritten','temporary','summaryFailed','retrieval','hits','proactive','waiting','pushed','pushLimit','browsed','browseLimit','browseEnabled','result','code','browsePreference','voiceChoice','callMode','cameraMode','autoRecord','hasSilver','hasFrost','hasSugar','biliEnabled','biliSharing','biliReplies','biliComments','biliCount'
 $script:statNames+=@('qqState','chatModel','callAvailable','callMinutes','inviteMinutes','callTiming','sightActive','sightIdle','topicsEnabled','topicIdeas','topicQuiet','topicInterval','topicCooldown','callSound','captionModel','ttsZh','ttsJa')
 $script:rvcStatNames=@('rvcModel','rvcIndex','rvcIndexRate','rvcPitch','rvcReady')
 $script:statNames+=$script:rvcStatNames
@@ -253,7 +268,7 @@ $script:rvcRanges=@{
 $script:numberInputs=$script:timeInputs+$script:rvcInputs
 $script:updatingPickers=$false
 $script:sampleKind=''
-$script:preferences=@($uiProactive,$uiMulti,$uiWebAuto,$uiWebManual,$uiWebOff,$uiEngineExa,$uiEngineOpen,$uiBrowse,$uiCameraOn,$uiCameraInvite,$uiCameraOff,$uiRecordOff,$uiRecordAudio,$uiRecordVideo,$uiBiliEnable,$uiBiliShare,$uiBiliReply,$uiBiliPost)
+$script:preferences=@($uiProactive,$uiMulti,$uiWebAuto,$uiWebManual,$uiWebOff,$uiEngineDeep,$uiEngineExa,$uiEngineOpen,$uiBrowse,$uiCameraOn,$uiCameraInvite,$uiCameraOff,$uiRecordOff,$uiRecordAudio,$uiRecordVideo,$uiBiliEnable,$uiBiliShare,$uiBiliReply,$uiBiliPost)
 # "connected" means the selected companion's local worker is usable. The
 # optional QQ transport has its own state and can be suspended independently.
 $script:needsConnection=@('invalidProfile','paused','duplicateBot','loading','qr','refresh','pair','chooseBot','noKey','badLogin','badScan','badVault','blocked','failed','noNode','noDeps','disconnected','memoryError','retry','connecting')
@@ -374,9 +389,9 @@ function Set-Available {
     $uiEngineOpen.IsEnabled=$canEdit -and (Get-Companion).chatSource -eq 'api'
     $uiOpenAvatarStudio.IsEnabled=$script:connected
     $uiTopicIdeas.IsEnabled=$canEdit
-    $uiCaptionModel.IsEnabled=$canEdit -and !$script:localAsrCall -and $uiCaptionModel.Items.Count -gt 0
+    $uiCaptionModel.IsEnabled=$canEdit -and $uiCaptionModel.Items.Count -gt 0
     $uiAsrModel.IsEnabled=$canEdit -and $script:localAsrCall -and $uiAsrModel.Items.Count -gt 0
-    $uiSenseLanguage.IsEnabled=$canEdit -and $script:localAsrCall -and (Get-EditorValue 'asrModel') -eq 'sensevoice'
+    $uiSenseLanguage.IsEnabled=$canEdit -and $script:localAsrCall -and (Get-EditorValue 'asrModel') -in @('sensevoice','auto')
     # Never send edits made against the previous model after a queued switch.
     $canTune=$canEdit -and $uiRvcModel.Items.Count -gt 0 -and
         !$script:queuedPreferences.Contains('rvcModel') -and !$script:queuedPreferences.Contains('rvcIndex')
@@ -449,6 +464,8 @@ function Sync-Statistics {
     $uiWebAuto.IsChecked=$s.webMode -eq 'auto'
     $uiWebManual.IsChecked=$s.webMode -eq 'manual'
     $uiWebOff.IsChecked=$s.webMode -eq 'off'
+    $uiEngineDeep.Visibility=if($s.deepSearch){'Visible'}else{'Collapsed'}
+    $uiEngineDeep.IsChecked=$s.searchEngine -eq 'DeepSeek'
     $uiEngineExa.IsChecked=$s.searchEngine -eq 'Exa'
     $uiEngineOpen.IsChecked=$s.searchEngine -eq 'OpenAI'
     if(($script:sample -or $script:audition) -and ($script:sampleChoice -ne $s[$script:sampleKind] -or
@@ -467,7 +484,7 @@ function Sync-Statistics {
         'manual' {"发 /搜索 加问题时才会使用 $($s.searchEngine)"}
         default {"需要查新消息时，用 $($s.searchEngine) 搜索公开资料"}
     }
-    $uiEngineHint.Text=if($s.searchEngine -eq 'Exa'){'只发送公开检索词和日期，想看链接可以问她'}else{'用 OpenAI 内置搜索，回复附原文链接，可能额外计费'}
+    $uiEngineHint.Text=if($s.searchEngine -eq 'DeepSeek'){'每天最多 100 次，超限或故障时改用 Exa'}elseif($s.searchEngine -eq 'Exa'){'只发送公开检索词和日期，想看链接可以问她'}else{'用 OpenAI 内置搜索，回复附原文链接，可能额外计费'}
     $uiBrowseHint.Text=if($s.qqState -ne 'online'){'主动聊天时偶尔看看公开话题'}elseif(!$s.proactive){'已随主动聊天暂停，保留当前选择'}elseif($s.webMode -ne 'auto'){'在「偏好设置」将联网搜索切换到「按需」后生效'}elseif(!$uiBrowse.IsChecked){'已关闭，主动聊天时不查网页'}else{"偶尔逛逛公开话题，今天已查 $($s.browsed) / $($s.browseLimit) 次"}
     $uiHistorySize.Text="历史约 $(Format-Count $s.estimatedHistory)  /  $(Format-Count $s.contextWindow) tokens"
     $uiHistoryHint.Text="原话 $(Format-Count $s.contextChars) 字符   ·   输入约 $(Format-Count $s.contextTrigger) tokens 时整理旧对话   ·   已整理 $($s.compressions) 次"
@@ -996,41 +1013,55 @@ function Update-PhoneEditor {
     if($script:phoneLoading){return}
     $menu=$script:phoneMenu
     $fixed=[bool]$uiPhoneFixed.IsChecked
+    $ngrok=[bool]$uiPhoneNgrok.IsChecked
+    $quick=!$fixed -and !$ngrok
     $own=[bool]$uiPhoneExternal.IsChecked
     $port=Get-PhonePort
     $hasInput=(Get-PhoneTokenLength) -gt 0
+    $copy=$uiPhoneNgrokToken.SecurePassword
+    try{$hasNgrok=$copy.Length -gt 0}finally{$copy.Dispose()}
     $locked=$menu.mode -eq 'unavailable'
-    $checking=$script:phoneAction -in @('test','cancel')
+    $checking=$script:phoneAction -in @('test','ngrok','cancel')
     $enabled=$script:connected -and $null -ne $menu -and !$script:phoneAction
+    $idle=$script:callPhase -notin @('opening','ready','connecting','active')
     $saved=$menu.mode -eq 'fixed'
-    $dirty=$fixed -ne $saved -or ($fixed -and ($port -ne $menu.port -or $own -ne [bool]$menu.external -or
-        $uiPhoneHost.Text.Trim() -cne $menu.hostname -or (!$own -and $hasInput)))
-    $uiPhoneCurrent.Text=if($locked){'配置不可用'}elseif(!$menu){'Cloudflare'}elseif($saved){'当前使用固定隧道'}else{'当前使用临时隧道'}
+    $dirty=if($ngrok){!$saved -or !$menu.ngrok -or $hasNgrok}
+        elseif($quick){$saved -or $uiPhonePrewarm.IsChecked -ne [bool]$menu.prewarm}
+        else{!$saved -or $menu.ngrok -or $port -ne $menu.port -or $own -ne [bool]$menu.external -or
+             $uiPhoneHost.Text.Trim() -cne $menu.hostname -or (!$own -and $hasInput)}
+    $uiPhoneCurrent.Text=if($locked){'配置不可用'}elseif(!$menu){'Cloudflare'}elseif($saved -and $menu.ngrok){'ngrok 已启用'}elseif($saved){'当前使用固定隧道'}else{'当前使用临时隧道'}
     $uiPhoneIntro.Text=if($locked){'无法读取已保存的配置。清除后可以重新设置。'}
-        elseif($fixed){'每次使用同一域名，接听仍需要新的邀请。请为 Astra 单独设置一个子域名。'}
+        elseif($ngrok){'首次验证会下载并校验 ngrok，令牌仅在本机加密保存。成功后替换本伙伴的固定隧道。端口 5201 同时只供一位伙伴使用。'}
+        elseif($fixed){'每次使用同一域名，接听仍需要新的邀请。保存后将替换本伙伴的固定隧道。'}
+        elseif($uiPhonePrewarm.IsChecked){'绑定 QQ 在线时保持临时隧道待命，挂断后不再提供通话页。'}
         elseif($saved){'切回临时隧道会保留固定配置，之后可以随时换回来。'}
         else{'每次邀请由 Cloudflare 分配临时网址，挂断或超时后关闭。'}
-    $uiPhoneChoices.IsEnabled=$uiPhoneFields.IsEnabled=$enabled -and !$locked
+    $uiPhoneChoices.IsEnabled=$uiPhoneFields.IsEnabled=$uiPhoneNgrokFields.IsEnabled=$uiPhonePrewarm.IsEnabled=$enabled -and !$locked
     $uiPhoneFields.Visibility=if($fixed -and !$locked){'Visible'}else{'Collapsed'}
-    $uiPhoneActions.Visibility=if($fixed -or $saved -or $locked -or $menu.hostname){'Visible'}else{'Collapsed'}
+    $uiPhoneNgrokFields.Visibility=if($ngrok -and !$locked){'Visible'}else{'Collapsed'}
+    $uiPhonePrewarm.Visibility=if($quick -and !$locked){'Visible'}else{'Collapsed'}
+    $uiPhoneNgrokHint.Visibility=if($hasNgrok){'Collapsed'}else{'Visible'}
+    $uiPhoneNgrokHint.Text=if($menu.ngrok){'已保存，换绑时粘贴新令牌'}else{'只粘贴 ngrok Authtoken'}
+    $uiPhoneNgrokDomain.Visibility=if($menu.ngrok){'Visible'}else{'Collapsed'}
+    $uiPhoneNgrokDomain.Text=if($menu.ngrok){"已验证域名  $($menu.hostname)"}else{''}
+    $uiPhoneActions.Visibility=if(!$quick -or $dirty -or $locked -or $menu.hostname){'Visible'}else{'Collapsed'}
     $uiPhoneHostHint.Visibility=if($uiPhoneHost.Text){'Collapsed'}else{'Visible'}
     $uiPhoneService.Text=if($port){"http://127.0.0.1:$port"}else{'请填写有效的端口'}
     $uiPhoneCredential.Visibility=if($own){'Collapsed'}else{'Visible'}
     $uiPhoneTokenHint.Visibility=if($hasInput){'Collapsed'}else{'Visible'}
     $uiPhoneTokenHint.Text=if($menu.hasToken){'已加密保存，留空沿用原令牌'}else{'只粘贴隧道令牌，无需安装命令'}
-    $uiPhoneExplain.Text=if($own){'请将已有连接器指向上方服务地址，并为 Astra 保留该端口。挂断后连接器仍由你管理。'}
-        else{'令牌在本机加密保存。Astra 会在检测或邀请时启动 cloudflared，结束后关闭。'}
+    $uiPhoneExplain.Text=if($own){'请将已有连接器指向上方服务地址，并为此伙伴保留该端口。挂断后连接器仍由你管理。'}
+        else{'令牌在本机加密保存。检测或邀请时启动 cloudflared，结束后关闭。'}
     $uiPhoneClear.Visibility=if($menu.hostname -or $locked){'Visible'}else{'Collapsed'}
     $uiPhoneClear.IsEnabled=$enabled
-    $uiPhoneSave.Visibility=if($locked -or (!$saved -and !$fixed)){'Collapsed'}else{'Visible'}
-    $uiPhoneSave.Content=if($fixed){'保存并启用'}else{'切回临时隧道'}
-    $uiPhoneSave.IsEnabled=$enabled -and $dirty -and !$locked
-    $uiPhoneTest.Visibility=if($fixed -and !$locked){'Visible'}else{'Collapsed'}
+    $uiPhoneSave.Visibility=if($locked -or ($quick -and !$dirty)){'Collapsed'}else{'Visible'}
+    $uiPhoneSave.Content=if($ngrok){'验证并启用'}elseif($fixed){'保存并启用'}elseif($saved){'切回临时隧道'}else{'保存设置'}
+    $uiPhoneSave.IsEnabled=$enabled -and $dirty -and !$locked -and (!$ngrok -or ($idle -and ($hasNgrok -or $menu.ngrok)))
+    $uiPhoneTest.Visibility=if(!$quick -and !$locked){'Visible'}else{'Collapsed'}
     $uiPhoneTest.Content=if($checking){'取消检测'}else{'检测连接'}
-    $uiPhoneTest.IsEnabled=$script:phoneAction -eq 'test' -or ($enabled -and $saved -and !$dirty -and
-        $script:callPhase -notin @('opening','ready','connecting','active'))
+    $uiPhoneTest.IsEnabled=$script:phoneAction -in @('test','ngrok') -or ($enabled -and $saved -and !$dirty -and $idle)
     $uiPhoneTest.ToolTip=if($checking){'停止本次检测'}elseif($dirty){'请先保存固定隧道'}
-        elseif($script:callPhase -in @('opening','ready','connecting','active')){'请先结束当前通话或邀请'}
+        elseif(!$idle){'请先结束当前通话或邀请'}
         else{'只检查连接，不发邀请，不启动通话'}
 }
 function Edit-PhoneSettings {
@@ -1041,8 +1072,15 @@ function Edit-PhoneSettings {
 function Send-PhoneSettings([string]$action){
     if(!$script:worker -or ($script:phoneAction -and $action -ne 'cancel')){return}
     $request=@{type='phoneTunnel';action=$action}
-    if($action -eq 'save'){
+    if($action -eq 'ngrok'){
+        $request.token=$uiPhoneNgrokToken.Password.Trim()
+        if(($request.token -and $request.token -cnotmatch '^[A-Za-z0-9._~-]{24,220}$') -or (!$request.token -and !$script:phoneMenu.ngrok)){
+            Set-PhoneNotice '请粘贴 ngrok 控制台的完整 Authtoken，不含安装命令。' $true
+            return
+        }
+    }elseif($action -eq 'save'){
         $request.mode=if($uiPhoneFixed.IsChecked){'fixed'}else{'quick'}
+        if($request.mode -eq 'quick'){$request.prewarm=[bool]$uiPhonePrewarm.IsChecked}
         if($request.mode -eq 'fixed'){
             $request.hostname=$uiPhoneHost.Text.Trim()
             if(!$request.hostname -or $request.hostname.Length -gt 270 -or $request.hostname -match '[^\x21-\x7E]'){
@@ -1076,23 +1114,31 @@ function Send-PhoneSettings([string]$action){
     }finally{$request.Remove('token')}
 }
 function Receive-PhoneSettings($item){
-    $running=$item.result -in @('connecting','verifying')
+    $running=$item.result -in @('connecting','verifying','downloading')
     if(!$running){$script:phoneAction=''}
     if($item.result -in @('ready','saved','cleared') -or $item.mode -eq 'unavailable'){
         $script:phoneLoading=$true
         try{
             $script:phoneMenu=$item
-            $uiPhoneFixed.IsChecked=$item.mode -eq 'fixed'
-            $uiPhoneQuick.IsChecked=!$uiPhoneFixed.IsChecked
-            $uiPhoneHost.Text=[string]$item.hostname
+            $uiPhoneNgrok.IsChecked=$item.mode -eq 'fixed' -and $item.ngrok
+            $uiPhoneFixed.IsChecked=$item.mode -eq 'fixed' -and !$item.ngrok
+            $uiPhoneQuick.IsChecked=$item.mode -eq 'quick'
+            $uiPhonePrewarm.IsChecked=[bool]$item.prewarm
+            $uiPhoneNgrokToken.Clear()
+            $uiPhoneHost.Text=if($item.ngrok){''}else{[string]$item.hostname}
             $uiPhonePort.Text=[string]$item.port
-            $uiPhoneExternal.IsChecked=[bool]$item.external
+            $uiPhoneExternal.IsChecked=!$item.ngrok -and [bool]$item.external
             $uiPhoneToken.Clear()
         }finally{$script:phoneLoading=$false}
     }
     $notice=switch($item.result){
         'ready' {''}
-        'saved' {if($item.mode -eq 'fixed'){'已保存，下次手机邀请使用固定域名。可以先检测连接。'}else{'已切换到临时隧道。'}}
+        'saved' {if($item.mode -eq 'fixed' -and $item.ngrok){'ngrok 域名已验证并保存。手机接听仍需每次新建邀请。'}elseif($item.mode -eq 'fixed'){'已保存，下次手机邀请使用固定域名。可以先检测连接。'}else{'临时隧道设置已保存。'}}
+        'downloading' {'正在从 ngrok 官方归档下载并校验连接器，首次下载最多等待两分钟…'}
+        'download' {'下载 ngrok 失败，请检查网络，稍后重试。未更改原配置。'}
+        'integrity' {'ngrok 文件校验失败，请检查 local\ngrok 内的文件并重新安装。'}
+        'ngrokToken' {'请粘贴完整的 ngrok Authtoken。'}
+        'ngrokFailed' {'绑定失败，请检查 ngrok 令牌、网络和账户的在线连接数。原配置不变。'}
         'cleared' {'固定配置已清除，现在使用临时隧道。'}
         'connecting' {'正在启动连接器…'}
         'verifying' {'正在确认固定域名能否连回这台电脑…'}
@@ -1102,13 +1148,13 @@ function Receive-PhoneSettings($item){
         'hostname' {'请填写固定域名，例如 call.example.com，不要包含路径、端口或临时域名。'}
         'port' {'请检查端口。5200 已留给电脑通话。'}
         'token' {'令牌格式不正确。请粘贴隧道安装命令中单独的令牌。'}
-        'occupied' {'本机端口不可用。请释放端口或同时修改这里和 Cloudflare 的服务地址。'}
-        'connector' {'连接器未能启动或连接中断。请检查 cloudflared 版本、隧道令牌和网络。'}
+        'occupied' {'本机端口被占用，请先结束使用同一端口的通话或检测。'}
+        'connector' {'连接器未能启动或连接中断。请检查连接器、隧道令牌和网络。'}
         'route' {'未收到本机响应。请检查域名、服务地址、连接器和访问规则。'}
         'storage' {'无法读取或保存本机隧道设置，请检查 Windows 账户和磁盘。'}
         default {'未能应用设置，请稍后重试。'}
     }
-    Set-PhoneNotice $notice ($item.result -notin @('ready','saved','cleared','verified','cancelled','connecting','verifying'))
+    Set-PhoneNotice $notice ($item.result -notin @('ready','saved','cleared','verified','cancelled','connecting','verifying','downloading'))
     Update-LiveButtons
     Write-State $script:state
 }
@@ -1131,7 +1177,7 @@ function Update-LiveButtons {
         if(!$busy){$uiLiveHint.Text='在「伙伴管理 → 模型与密钥」设置通话模型后即可拨号。'}
     }
     if($script:phoneAction){$uiLiveStart.IsEnabled=$false}
-    $uiLiveStart.ToolTip=if($script:phoneAction -in @('test','cancel')){'正在检测固定隧道'}elseif($script:phoneMenu.mode -eq 'fixed'){'用固定域名生成一次性通话码'}else{'生成一次性通话码，用手机相机扫码接听'}
+    $uiLiveStart.ToolTip=if($script:phoneAction -in @('test','ngrok','cancel')){'正在检测固定隧道'}elseif($script:phoneMenu.mode -eq 'fixed'){'用固定域名生成一次性通话码'}else{'生成一次性通话码，用手机相机扫码接听'}
     $uiLiveEnd.Visibility=if($busy){'Visible'}else{'Collapsed'}
     $uiLiveEnd.Content=if($script:callPhase -in @('connecting','active')){'挂断电话'}elseif($script:callDesktop){'取消通话'}else{'取消邀请'}
     Update-NativeControls
@@ -1447,7 +1493,7 @@ function Receive-State($item) {
         'typing' {Set-Display 'Astra 正在打字' ("已发送 "+$item.done+" / "+$item.total+" 条。你现在接话，她会停下来听你说。")}
         'speaking' {Set-Display 'Astra 正在准备语音' '正在本机为这条 QQ 回复合成语音。'}
         'searching' {Set-Display 'Astra 正在联网搜索' ("正在用 "+$engine+" 查公开资料。发 /搜索引擎 查看或切换。")}
-        'reading' {Set-Display 'Astra 正在读资料' '正在核对 Exa 返回的内容和原文。'}
+        'reading' {Set-Display 'Astra 正在读资料' '正在核对搜索结果和原文。'}
         'noSources' {Set-Display '暂时没有可核对的来源' '未能取得有出处的结果。可以换个关键词再试。'}
         'webError' {Set-Display '联网查询未完成' ("检查网络或 API 权限。状态码 "+$item.http+"（0 表示未取得响应）。")}
         'compressing' {Set-Display 'Astra 正在整理旧对话' '保留近期原话，整理更早的内容。摘要确认后才会替换旧记录。'}
@@ -1515,6 +1561,8 @@ function Clear-BridgeDisplay {
    $script:phoneAction=''
    $script:phoneMenu=$null
    $uiPhoneToken.Clear()
+   $uiPhoneNgrokToken.Clear()
+   $uiPhonePrewarm.IsChecked=$false
    Set-MemoryField $uiPhoneHost ''
    $uiPhoneQuick.IsChecked=$true
    $uiPhonePort.Text='5201'
@@ -1660,9 +1708,22 @@ $uiBiliResume.Add_Click({Send-BiliAction 'resume'})
 $uiLiveTab.Add_Checked({if($script:tab -notin @('Live','LiveOptions')){Show-View 'Live'}})
 $uiLiveTab.Add_Click({if($script:tab -eq 'LiveOptions'){Show-View 'Live'}})
 $uiOpenCallSettings.Add_Click({Show-View 'LiveOptions'})
-$uiPhoneQuick.Add_Checked({if(!$script:phoneLoading){$uiPhoneToken.Clear();Edit-PhoneSettings}})
+$uiPhoneQuick.Add_Checked({if(!$script:phoneLoading){$uiPhoneNgrokToken.Clear();$uiPhoneToken.Clear();Edit-PhoneSettings}})
+$uiPhonePrewarm.Add_Click({Edit-PhoneSettings})
+$uiPhoneNgrokToken.Add_PasswordChanged({Edit-PhoneSettings})
+$uiPhoneNgrokPage.Add_Click({
+    try{Start-Process 'https://dashboard.ngrok.com/get-started/your-authtoken'}
+    catch{Set-PhoneNotice '请在浏览器中打开 dashboard.ngrok.com，查找 Your Authtoken。' $true}
+})
+$uiPhoneNgrok.Add_Checked({
+    if($script:phoneLoading){return}
+    $uiPhoneToken.Clear()
+    Edit-PhoneSettings
+    if($script:tab -eq 'LiveOptions'){Show-CallSection $uiPhoneCard}
+})
 $uiPhoneFixed.Add_Checked({
     if($script:phoneLoading){return}
+    $uiPhoneNgrokToken.Clear()
     Edit-PhoneSettings
     if($script:tab -eq 'LiveOptions'){Show-CallSection $uiPhoneCard}
 })
@@ -1671,12 +1732,12 @@ $uiPhoneExternal.Add_Unchecked({Edit-PhoneSettings})
 $uiPhoneHost.Add_TextChanged({Edit-PhoneSettings})
 $uiPhonePort.Add_TextChanged({Edit-PhoneSettings})
 $uiPhoneToken.Add_PasswordChanged({Edit-PhoneSettings})
-$uiPhoneSave.Add_Click({Send-PhoneSettings 'save'})
+$uiPhoneSave.Add_Click({if($uiPhoneNgrok.IsChecked){Send-PhoneSettings 'ngrok'}else{Send-PhoneSettings 'save'}})
 $uiPhoneTest.Add_Click({
-    if($script:phoneAction -eq 'test'){Send-PhoneSettings 'cancel'}else{Send-PhoneSettings 'test'}
+    if($script:phoneAction -in @('test','ngrok')){Send-PhoneSettings 'cancel'}else{Send-PhoneSettings 'test'}
 })
 $uiPhoneClear.Add_Click({
-    if([Windows.MessageBox]::Show($window,'清除本机保存的域名、端口和令牌，并切回临时隧道？Cloudflare 中的隧道会保留。','清除固定配置','YesNo','Question','No') -eq 'Yes'){
+    if([Windows.MessageBox]::Show($window,'清除本机保存的域名、端口和令牌，并切回临时隧道？服务商账户的域名与令牌仍会保留。','清除固定配置','YesNo','Question','No') -eq 'Yes'){
         Send-PhoneSettings 'clear'
     }
 })
@@ -1740,7 +1801,7 @@ foreach($picker in $script:allCallPickers){
         param($sender,$e)
         if($script:updatingPickers -or !$script:hasReport -or !$sender.IsEnabled -or $null -eq $sender.SelectedItem){return}
         if($sender -eq $uiCaptionModel){
-            if($script:localAsrCall -or $sender.SelectedItem -eq $script:captionPlaceholder){return}
+            if($sender.SelectedItem -eq $script:captionPlaceholder){return}
             Clear-CaptionPlaceholder
         }
         if($sender -in $script:rvcPickers){Stop-VoiceSample}
@@ -1796,6 +1857,7 @@ foreach($field in @($uiQQVoice,$uiQQVoiceCaption,$uiTopicIdeas,$uiCallTiming)){
 $uiWebAuto.Add_Click({Send-Preference 'webMode' 'auto'})
 $uiWebManual.Add_Click({Send-Preference 'webMode' 'manual'})
 $uiWebOff.Add_Click({Send-Preference 'webMode' 'off'})
+$uiEngineDeep.Add_Click({Send-Preference 'searchEngine' 'DeepSeek'})
 $uiEngineExa.Add_Click({Send-Preference 'searchEngine' 'Exa'})
 $uiEngineOpen.Add_Click({Send-Preference 'searchEngine' 'OpenAI'})
 $uiStartup.Add_Click({Change-AutoStart})
@@ -1859,6 +1921,7 @@ $uiRepair.Add_Click({Request-Rebind})
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'companions.ps1'))))
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'companion-editor.ps1'))))
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'subscription-proxy.ps1'))))
+Start-DragonLoginProxy
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'imports.ps1'))))
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'call-center.ps1'))))
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'native-voice.ps1'))))

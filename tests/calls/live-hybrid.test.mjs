@@ -4,6 +4,7 @@ import {webcrypto,randomBytes} from 'node:crypto';
 import {setTimeout as wait,setImmediate as flush} from 'node:timers/promises';
 import {EventEmitter} from 'node:events';
 import {conversation,exchange} from '../../src/calls/live-hybrid.mjs';
+import {subscriptionSight} from '../../src/subscription/voice.mjs';
 import {liveSession,listenSession,connectLive} from '../../src/calls/live-model.mjs';
 import {validOffer,createCalls} from '../../src/calls/live.mjs';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
@@ -52,6 +53,121 @@ function setup(t,overrides={}){
   return {ac,input,spoken,c,next,get closed(){return closed}};
 }
 const confirm=(c,id)=>{assert.ok(c.control({action:'began',id}));assert.ok(c.control({action:'played',id}));};
+
+function draftCall(t,delegate,stream){
+  const lines=[];
+  const voice={ready:Promise.resolve(audio),close(){},async stream(line,tone,signal,push){
+    lines.push({line,tone,signal});
+    return stream(line,push);
+  }};
+  return {...setup(t,{voice,delegate,sight:{speech(){}},streaming:true,language:'zh'}),lines};
+}
+test('本地预合成先缓存首句，最终校验后两段音频共用一条字幕和一份播放确认',async t=>{
+  const first='我也想出去走走。',tail='去海边吗？',tone='warm';
+  const model=Promise.withResolvers(),draft=Promise.withResolvers(),rest=Promise.withResolvers();
+  const {c,next,lines}=draftCall(t,async({onVoiceDraft})=>{
+    onVoiceDraft({out:'我也想',tone});
+    onVoiceDraft({out:first,tone});
+    onVoiceDraft({out:first+tail,tone,done:true});
+    draft.resolve();
+    return model.promise;
+  },async(line,push)=>{
+    if(line===tail)await rest.promise;
+    push(line===first?'AAE=':'AgM=');return {duration:340};
+  });
+  c.start();confirm(c,(await next('speak')).id);
+  c.listen(fragment(1,'想出门吗？'));await draft.promise;await flush();
+  assert.deepEqual(lines.map(v=>v.line),[first]);
+  assert.equal((await c.poll(-1)).value.type,'thinking');
+  model.resolve({out:first+tail,tone});
+  const pcm=await next('pcm');
+  assert.equal(pcm.zh,first+tail);assert.deepEqual(pcm.chunks,['AAE=']);assert(!pcm.done);
+  assert(c.control({action:'began',id:pcm.id}));
+  assert(!c.control({action:'played',id:pcm.id}));
+  const cursor=c.version;
+  rest.resolve();await flush();
+  const {value:end}=await c.poll(cursor);
+  assert.equal(end.id,pcm.id);assert.equal(end.offset,1);assert.deepEqual(end.chunks,['AgM=']);assert(end.done);
+  assert.deepEqual(lines.map(v=>v.line),[first,tail]);
+  assert(c.control({action:'played',id:pcm.id}));
+  assert.deepEqual(c.resume(),[{user:'想出门吗？',assistant:first+tail}]);
+});
+test('改稿、语气变化或预合成出错后仅播完整通过校验的回复',async t=>{
+  for(const reason of ['text','tone','error','changedTail']){
+    const out='海边风很大。',tone='soft';
+    let calls=0;
+    const {c,next,lines}=draftCall(t,async({onVoiceDraft})=>{
+      onVoiceDraft({out:reason==='text'?'一起出发吧。':reason==='changedTail'?'海边':out,tone:reason==='tone'?'warm':tone,done:true});
+      await flush();
+      return {out,tone};
+    },async(_line,push)=>{
+      push(++calls===1?'AAE=':'AgM=');
+      if(reason==='error'&&calls===1)throw Error('draft');
+      return {duration:300};
+    });
+    c.start();confirm(c,(await next('speak')).id);
+    c.listen(fragment(1,'风大吗？'));
+    const pcm=await next('pcm');
+    assert.equal(lines.length,2);assert(lines[0].signal.aborted);
+    assert.deepEqual(pcm.chunks,['AgM=']);assert.equal(pcm.zh,out);assert.equal(pcm.tone,tone);
+  }
+});
+test('预合成不播放未通过校验的台词，挂断、改口和无效回复都会撤回草稿',async t=>{
+  for(const why of ['abort','revise','reject']){
+    const draft=Promise.withResolvers(),model=Promise.withResolvers();
+    const {c,next,lines,ac}=draftCall(t,async({onVoiceDraft})=>{
+      onVoiceDraft({out:'我来念一下。',tone:'warm',done:true});
+      draft.resolve();
+      return model.promise;
+    },async(_line,push)=>{push('AAE=');return {duration:340};});
+    c.start();confirm(c,(await next('speak')).id);
+    c.listen(fragment(1,'这里是什么？'));await draft.promise;
+    if(why==='abort')ac.abort();
+    if(why==='revise')c.listen(fragment(2,'等等我说错了。'));
+    model.resolve({out:'我来念一下。<无效>',tone:'warm'});await flush();
+    assert(lines[0].signal.aborted);assert.deepEqual(c.resume(),[]);
+    if(why==='reject')assert.equal((await c.poll(-1)).value.kind,'reply-format');
+    ac.abort();
+  }
+});
+
+test('普通聊天不等正在识别的旧图，画面提问只使用新图或未看清提示',async t=>{
+  let clock=0;
+  const ctrl=new AbortController(),slow=Promise.withResolvers();
+  const sight=subscriptionSight({append:async()=>{},signal:ctrl.signal,now:()=>clock,describe:async jpeg=>{
+    if(jpeg==='old')return slow.promise;
+    if(jpeg==='fail')throw Error('frame');
+    return jpeg;
+  }});
+  t.after(()=>ctrl.abort());
+  const {c,next,input}=setup(t,{sight,frameMs:90});
+  const snap=jpeg=>sight.frame({version:1,ticket:token()},{openImage:async()=>jpeg});
+  c.start();confirm(c,(await next('speak')).id);
+  assert(c.control({action:'camera',version:1,on:true,screen:true}));
+  const pending=snap('old');await flush();clock+=3600;
+  for(const [index,line] of ['今晚能看电影吗？','这个建议你怎么看？'].entries()){
+    c.listen(fragment(index+1,line));
+    assert.equal((await next('listening')).inspect,undefined);
+    confirm(c,(await next('speak')).id);
+    assert(!input.at(-1).subscriptionView&&!input.at(-1).screen);
+  }
+  c.listen(fragment(3,'屏幕上显示了什么？'));
+  assert.equal((await next('listening')).inspect,1);
+  await wait(15);slow.resolve('旧画面');await pending;
+  assert.equal(input.length,2);
+  await snap('最新画面');
+  confirm(c,(await next('speak')).id);
+  assert.equal(input.at(-1).subscriptionView,'最新画面');assert(input.at(-1).screen);
+  c.listen(fragment(4,'右上角写的什么？'));assert.equal((await next('listening')).inspect,undefined);
+  confirm(c,(await next('speak')).id);assert.equal(input.at(-1).subscriptionView,'最新画面');
+  clock+=4000;
+  c.listen(fragment(5,'你看到什么？'));await wait(15);assert(!await snap('fail'));
+  confirm(c,(await next('speak')).id);assert.match(input.at(-1).subscriptionView,/未看清/);
+  clock+=4000;
+  c.listen(fragment(6,'我拿着什么？'));
+  confirm(c,(await next('speak')).id);assert.match(input.at(-1).subscriptionView,/未看清/);
+  assert.equal(input.length,6);
+});
 
 test('Live 1.2 uses a microphone, data, and an optional single outgoing video track',()=>{
   for(const session of [liveSession({}),listenSession()]){
@@ -139,6 +255,27 @@ test('full local context preserves the order of played turns and asides independ
     ac.abort();
     assert.deepEqual(c.resume(),remember?played:[]);
   }
+});
+test('本地日语原文字幕覆盖主动搭话，内部仍校验中文译文且不把主动搭话当成用户回复',async t=>{
+  let now=0;
+  const {c,next,input}=setup(t,{captionModel:'off',sight:{speech(){}},fullContext:true,now:()=>now,
+    delegate:async options=>{input.push(options);return options.proactive?text:{ja:text.ja,out:''};}});
+  c.start();confirm(c,(await next('speak')).id);
+  now+=60000;
+  assert(c.control({action:'topic',audioOnly:true,id:token(),version:0,after:c.version}));
+  const aside=await next('speak');
+  assert.equal(aside.zh,text.ja);confirm(c,aside.id);
+  c.listen(fragment(1,'怎么看？'));
+  assert.equal((await next('error')).kind,'reply-format');
+  assert.deepEqual(input.at(-1).callTimeline,[{assistant:text.out}]);
+  assert.deepEqual(c.resume(),[]);
+});
+test('保留原文的字幕偏好不影响切回中文配音',async t=>{
+  const {c,next}=setup(t,{language:'zh',captionModel:'off',sight:{speech(){}}});
+  c.start();const hello=await next('speak');assert.match(hello.zh,/听得见/);confirm(c,hello.id);
+  c.listen(fragment(1,'什么颜色？'));
+  const answer=await next('speak');assert.equal(answer.zh,text.out);confirm(c,answer.id);
+  assert.deepEqual(c.resume(),[{user:'什么颜色？',assistant:text.out}]);
 });
 test('full local context excludes private, unstarted and interrupted speech',async t=>{
   const {c,next,input}=setup(t,{fullContext:true,sight:{speech(){}}});

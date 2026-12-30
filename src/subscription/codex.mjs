@@ -71,16 +71,24 @@ export async function codexPath(){
   if(!cached)throw subscriptionFailure('missing');
   return cached;
 }
-const disabled=['memories','external_agent_memory_import','shell_tool','shell_snapshot','unified_exec','multi_agent','hooks','apps','plugins','computer_use','image_generation'];
-function cliArgs(logs,source){
+const disabled=['memories','external_agent_memory_import','shell_tool','shell_snapshot','unified_exec','multi_agent','hooks','apps','plugins','remote_plugin','computer_use','image_generation'];
+function cliArgs(logs,{source,strict}){
   const overrides=['model_provider="openai"','approval_policy="never"','sandbox_mode="read-only"','web_search="disabled"',
     'history.persistence="none"','project_doc_max_bytes=0','memories.use_memories=false','memories.generate_memories=false',
+    'skills.bundled.enabled=false','skills.include_instructions=false',
     ...disabled.map(name=>'features.'+name+'=false')];
   // With explicit choices Codex must not silently fall back to a Windows
   // proxy. NO_PROXY alone does not cover every Codex transport.
-  if(source==='off'||source==='manual')
+  if(strict||source==='off'||source==='manual')
     overrides.push('features.respect_system_proxy=false','features.system_proxy_fallback=false');
   return ['app-server','--stdio','--forced-login-method','chatgpt','--log-dir',logs,...overrides.flatMap(v=>['-c',v])];
+}
+async function subscriptionRoute(draft){
+  try{
+    const route=draft??await resolveProxy(readProxy(),cleanEnvironment(),undefined,'subscription');
+    if(!route.blocked)return route;
+  }catch{} // 配置解析失败也必须停止，禁止把地址或其他原始内容带入报错。
+  throw Object.assign(subscriptionFailure(),{stage:'proxy'});
 }
 export class CodexSession extends EventEmitter{
   constructor({find=codexPath,launch=spawn,proxyRoute}={}){
@@ -88,16 +96,24 @@ export class CodexSession extends EventEmitter{
     this.proxyRoute=proxyRoute;
   }
   async start(signal){
-    // Long-running bridges pick up a save on the next Codex process. Keep a
-    // live call on its original route. A test may supply an unsaved draft.
-    const [route,exe]=await Promise.all([
-      this.proxyRoute??resolveProxy(readProxy(),cleanEnvironment(),undefined,'subscription'),this.find()]);
     signal?.throwIfAborted();
+    // 预备进程没有创建过会话。使用前再次确认登录，禁止复用聊天线程。
+    if(this.prepared){
+      this.prepared=false;
+      if(this.threadId||this.closing||this.lostConnection)throw subscriptionFailure();
+      if(this.preparedKey!==routeKey())throw Object.assign(subscriptionFailure(),{stage:'proxy'});
+      return this.checkAccount(signal);
+    }
+    // 独立任务读取最新设置。通话、同一次消息的重连和面板检测都沿用最初的路径。
+    const [route,exe]=await Promise.all([subscriptionRoute(this.proxyRoute),this.find()]);
+    this.proxyRoute=route;
+    signal?.throwIfAborted();
+    if(this.closing)throw subscriptionFailure();
     this.root=mkdtempSync(join(tmpdir(),'dragonbot-chat-'));
     this.cwd=join(this.root,'empty');
     mkdirSync(this.cwd);
     processes.add(this);
-    const p=this.child=this.launch(exe,cliArgs(join(this.root,'logs'),route.source),{cwd:this.cwd,env:cleanEnvironment(route.env),
+    const p=this.child=this.launch(exe,cliArgs(join(this.root,'logs'),route),{cwd:this.cwd,env:cleanEnvironment(route.env),
       windowsHide:true,stdio:['pipe','pipe','ignore'],shell:false});
     p.stdin.on('error',()=>this.lost());
     p.on('error',()=>this.lost());
@@ -124,6 +140,9 @@ export class CodexSession extends EventEmitter{
     await this.rpc('initialize',{clientInfo:{name:'dragonbot',title:'DragonBot',version:'1.0.0'},
       capabilities:{experimentalApi:true}},{signal});
     this.send({method:'initialized',params:{}});
+    await this.checkAccount(signal);
+  }
+  async checkAccount(signal){
     const result=await this.rpc('account/read',{refreshToken:false},{signal});
     if(result?.account?.type!=='chatgpt')throw subscriptionFailure('login');
   }
@@ -218,10 +237,57 @@ async function catalogSettings(cli,signal){
     return {model:modelId(config?.model)?config.model:'',configuredWindow:config?.model_context_window};
   }catch{return {};}
 }
+// 每个伙伴最多留一个无对话数据的客户端，三分钟不用就自动退出。
+// 仅在显式配置本机代理时使用。代理发生变动时重新走完整启动流程。
+let standbyEnabled=false,spare;
+function routeKey(){
+  try{
+    const proxy=readProxy();
+    return proxy.mode==='manual'&&proxy.services?.subscription!==false?JSON.stringify(proxy):'';
+  }catch{return '';}
+}
+function releaseSpare(entry,keep=false){
+  if(!entry||entry!==spare)return;
+  spare=undefined;
+  clearTimeout(entry.timer);
+  entry.client.off('lost',entry.lost);
+  if(!keep)void entry.client.close().catch(()=>{});
+}
+function park(client,key,ready){
+  const entry=spare={client,key,ready};
+  entry.lost=()=>releaseSpare(entry);
+  client.once('lost',entry.lost);
+  entry.timer=setTimeout(entry.lost,180000);
+  entry.timer.unref();
+  return entry;
+}
+export function prepareSubscription(){
+  if(!standbyEnabled||spare)return;
+  const key=routeKey();
+  if(!key)return;
+  const client=new CodexSession(),entry=park(client,key,false);
+  void client.start(AbortSignal.timeout(12500)).then(()=>{
+    if(spare===entry)entry.ready=true;
+    else void client.close().catch(()=>{});
+  },entry.lost);
+}
+export function takeSubscription(){
+  const entry=spare;
+  if(entry&&entry.key!==routeKey())releaseSpare(entry);
+  if(!spare?.ready)return new CodexSession();
+  releaseSpare(entry,true);
+  entry.client.prepared=true;
+  entry.client.preparedKey=entry.key;
+  return entry.client;
+}
 export async function checkSubscription(options={}){
+  const key=options.keepReady&&!options.proxyRoute?routeKey():'';
+  if(key)standbyEnabled=true;
+  let parked=false;
   const cli=new CodexSession(options);
   try{
-    const signal=AbortSignal.timeout(options.chatOnly?5500:12500);
+    // 语音订阅的翻译选择也需要完整的文字模型列表，不能沿用短登录检查的时限。
+    const signal=AbortSignal.timeout(options.chatOnly&&!options.captionPicker?5500:12500);
     await cli.start(signal);
     const settings=await catalogSettings(cli,signal);
     const [voices,models]=await Promise.all([
@@ -229,8 +295,22 @@ export async function checkSubscription(options={}){
       subscriptionModels(cli,signal,settings).catch(()=>null)
     ]);
     const defaultModel=settings.model||models?.find(m=>m.isDefault)?.id||'';
-    return {ok:true,realtime:Array.isArray(voices?.voices?.v3),models,defaultModel};
+    if(standbyEnabled&&key&&key===routeKey()&&!spare&&!cli.lostConnection&&!cli.closing&&!cli.threadId){
+      park(cli,key,true);
+      parked=true;
+    }
+    const catalog={ok:true,realtime:Array.isArray(voices?.voices?.v3),models,defaultModel};
+    // 只有账号检查通过且模型列表请求失败时，才为字幕菜单补充可见的文字模型。
+    if(options.captionPicker&&models===null){
+      const cache=readModelCatalog(undefined,{visibleText:true});
+      catalog.captionFallback=Array.from(cache,([id,row])=>({id,efforts:row.efforts,cached:true}));
+    }
+    return catalog;
   }catch(e){return {ok:false,reason:classify(e).subscription};}
-  finally{await cli.close();}
+  finally{if(!parked)await cli.close();}
 }
-export function closeSubscriptions(){return Promise.allSettled([...processes].map(s=>s.close()));}
+export function closeSubscriptions(){
+  standbyEnabled=false;
+  releaseSpare(spare);
+  return Promise.allSettled([...processes].map(s=>s.close()));
+}

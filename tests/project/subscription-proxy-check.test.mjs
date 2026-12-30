@@ -174,3 +174,136 @@ test('the API test is anonymous, uses only the draft and never sends a subscript
   assert.equal(calls.length,0);
   assert.deepEqual(readProxy(root),off);
 });
+
+test('严格策略在旧面板保存后仍然有效，代理无效时检测和正式订阅均不启动 CLI',async t=>{
+  const root=isolate(t),{calls,options}=cli(t);
+  const run=(action,proxy)=>proxyAction({action,proxy},{root,system:{platform:'linux'},...options});
+  await run('proxySave',{...manual,strictSubscription:true});
+  for(const proxy of [off,auto,{...manual,services:{...defaultServices,subscription:false}}]){
+    await run('proxySave',proxy);
+    assert.equal(readProxy(root).strictSubscription,true);
+    assert.equal((await run('proxyTest',proxy)).reason,'proxy');
+  }
+  const task=()=>subscriptionText({input:'请只回复 OK'},{client:new CodexSession(options)});
+  await assert.rejects(task(),{subscription:'connection',stage:'proxy',attempts:1});
+  assert.equal(calls.length,0);
+  process.env.HTTPS_PROXY=address;
+  process.env.NO_PROXY='*';
+  const timeout=AbortSignal.timeout;
+  const timers=[];
+  t.mock.method(AbortSignal,'timeout',ms=>{timers.push(ms);return timeout(ms);});
+  assert.equal((await run('proxyTest',auto)).ok,true);
+  assert.deepEqual(timers,[40000]);
+  assert.equal(calls.length,1);
+  const {args,env}=calls[0];
+  for(const key of ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'])assert.equal(env[key],address);
+  assert.doesNotMatch(env.NO_PROXY,/\*/);
+  assert.equal(process.env.NO_PROXY,'*');
+  for(const key of ['features.respect_system_proxy','features.system_proxy_fallback','features.remote_plugin',
+    'skills.bundled.enabled','skills.include_instructions'])assert.ok(args.includes(key+'=false'));
+  assert.equal(readProxy(root).services.subscription,false);
+});
+
+const chat={input:'你好',text:{format:{name:'chat_reply',schema:{type:'object'}}}};
+const refused={message:'ECONNREFUSED private.example',codexErrorInfo:{responseStreamConnectionFailed:{httpStatusCode:null}}};
+
+// 模拟 CLI 的事件顺序。记录是否完整释放旧会话，且不读取用户的真实登录和代理配置。
+function offline(t,run){
+  const order=[],route={strict:true,source:'manual'},signals=[];
+  let count=0;
+  t.mock.method(CodexSession.prototype,'start',async function(signal){
+    signals.push(signal);
+    order.push('start');
+    if(++count===1)this.proxyRoute=route;
+    else assert.equal(this.proxyRoute,route);
+    await run(this,'start',count);
+  });
+  t.mock.method(CodexSession.prototype,'thread',async function(){
+    this.threadId='t';
+    order.push('thread');
+    await run(this,'thread',count);
+  });
+  t.mock.method(CodexSession.prototype,'rpc',async function(method,params){
+    order.push(method);
+    if(method==='turn/interrupt'){assert.deepEqual(params,{threadId:'t',turnId:'one'});return {};}
+    return await run(this,method,count);
+  });
+  t.mock.method(CodexSession.prototype,'close',async function(){
+    assert.equal(this.listenerCount('notice'),0);
+    assert.equal(this.listenerCount('lost'),0);
+    order.push('close');
+    await run(this,'close',count);
+  });
+  return {order,signals};
+}
+
+test('纯文字的建连失败只重试一次，先中断并释放旧会话，复用原始代理和截止时间',async t=>{
+  const {order,signals}=offline(t,(client,method,attempt)=>{
+    if(method!=='turn/start')return;
+    client.emit('notice','turn/started',{turn:{id:'one'}});
+    if(attempt===1)client.emit('notice','error',{error:refused,willRetry:false});
+    else client.emit('notice','turn/completed',{turn:{status:'completed',items:[{type:'agentMessage',text:'{"out":"你好"}'}]}});
+  });
+  const result=await subscriptionText(chat);
+  assert.equal(result.output[0].content[0].text,'{"out":"你好"}');
+  assert.equal(signals[0],signals[1]);
+  assert.deepEqual(order,['start','thread','turn/start','turn/interrupt','close','start','thread','turn/start','close']);
+});
+
+test('建线程失败最多重连一次，取消或无剩余时限时不会重连',async t=>{
+  for(const mode of ['twice','cancel','budget','aux']){
+    const ctrl=new AbortController();
+    const {order}=offline(t,(_client,method)=>{
+      if(method==='thread')throw Error('request timed out at private.example');
+      if(mode==='cancel'&&method==='close')ctrl.abort();
+    });
+    const options={timeout:mode==='budget'?4000:85000,signal:ctrl.signal};
+    const task=subscriptionText(mode==='aux'?{input:'检测'}:chat,options);
+    if(mode==='cancel')await assert.rejects(task,{name:'AbortError'});
+    else await assert.rejects(task,{subscription:'timeout',stage:'thread',attempts:mode==='twice'?2:1});
+    const once=['start','thread','close'];
+    assert.deepEqual(order,mode==='twice'?[...once,...once]:once);
+    t.mock.restoreAll();
+  }
+});
+
+test('已提交后出现流中断、进度、CLI 内部重试、限流或结果未知均不得重发',async t=>{
+  for(const [kind,expected] of [['lost','connection'],['delta','connection'],['usage','connection'],['retry','connection'],
+    ['stream','connection'],['quota','quota'],['gateway','timeout'],['login','login'],['uncertain','timeout']]){
+    const {order}=offline(t,(client,method)=>{
+      if(method!=='turn/start')return;
+      if(kind==='uncertain')throw Error('ETIMEDOUT private.example');
+      client.emit('notice','turn/started',{turn:{id:'one'}});
+      if(kind==='lost')return client.emit('lost');
+      if(kind==='delta')client.emit('notice','item/agentMessage/delta',{delta:'半句'});
+      if(kind==='usage')client.emit('notice','thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:1}}});
+      if(kind==='retry')client.emit('notice','error',{error:refused,willRetry:true});
+      const status={quota:429,gateway:504,login:401}[kind];
+      const error=status?{codexErrorInfo:{httpConnectionFailed:{httpStatusCode:status}}}:
+        kind==='stream'?{...refused,codexErrorInfo:{responseStreamDisconnected:{httpStatusCode:null}}}:refused;
+      client.emit('notice','turn/completed',{turn:{status:'failed',error}});
+    });
+    await assert.rejects(subscriptionText(chat),e=>{
+      assert.equal(e.subscription,expected);
+      assert.equal(e.attempts,1);
+      assert.equal(e.stage,kind==='uncertain'?'submit':'reply');
+      assert.equal(!!e.progress,['delta','usage'].includes(kind));
+      assert.doesNotMatch(e.message+JSON.stringify(e),/private|半句/);
+      return true;
+    });
+    assert.deepEqual(order,['start','thread','turn/start','close']);
+    t.mock.restoreAll();
+  }
+});
+
+test('只有 turn/start 响应也能在超时时精确中断，未收到 turn/started 不会导致重发',async t=>{
+  const controller=new AbortController();
+  t.mock.method(AbortSignal,'timeout',()=>controller.signal);
+  const {order}=offline(t,(_client,method)=>{
+    if(method!=='turn/start')return;
+    setImmediate(()=>controller.abort(new DOMException('timeout','TimeoutError')));
+    return {turn:{id:'one'}};
+  });
+  await assert.rejects(subscriptionText(chat),{subscription:'timeout',stage:'reply',attempts:1});
+  assert.deepEqual(order,['start','thread','turn/start','turn/interrupt','close']);
+});

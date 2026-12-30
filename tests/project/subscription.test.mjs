@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
-import {readFileSync,existsSync} from 'node:fs';
+import {readFileSync,existsSync,writeFileSync,unlinkSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {runInNewContext} from 'node:vm';
 import {spawnSync} from 'node:child_process';
@@ -11,7 +13,7 @@ import {projectRoot} from '../../src/paths.mjs';
 import {createAuxReactions} from '../../src/calls/aux-reaction.mjs';
 import {reactionFeed} from '../../src/calls/reply-cues.mjs';
 import {parseCompanion,installCompanion,chatLabel,contextPolicy} from '../../src/companion.mjs';
-import {subscriptionBudget,subscriptionOptions} from '../../src/subscription/options.mjs';
+import {readModelCatalog,subscriptionBudget,subscriptionOptions} from '../../src/subscription/options.mjs';
 import {threshold} from '../../src/memory/context.mjs';
 import {createProvider,subscriptionProvider,forCall,inSubscriptionCall,request} from '../../src/chat/provider.mjs';
 import {captionMenu,sightPolicy} from '../../src/calls/call-options.mjs';
@@ -58,7 +60,7 @@ test('existing profiles stay on API and choosing one subscription does not redir
   const subscription=createProvider(chat,'unused',()=>assert.fail('paid request'));
   assert.ok((await subscription('',payload,{count:true})).input_tokens>=1600);
   assert.ok((await subscriptionProvider('',payload,{count:true})).input_tokens>=1600);
-  assert.deepEqual(captionMenu({callSource:'subscription'}).map(v=>v.id),['subscription:gpt-6-luna']);
+  assert.deepEqual(captionMenu({callSource:'subscription'}).map(v=>v.id),['subscription:gpt-6-luna','off']);
   const pause=Promise.withResolvers();
   const call=forCall(async()=>{await pause.promise;return inSubscriptionCall();})();
   assert.equal(inSubscriptionCall(),false);
@@ -150,6 +152,28 @@ test('subscription picker follows cursors, ignores hidden and non-chat models an
   assert.deepEqual(models,[{id:'one',label:'Model One',images:true,window:350000,maxWindow:450000,efforts:['medium']},
     {id:'two',label:'two',images:false,window:32768,maxWindow:2000000,estimated:true}]);
   await assert.rejects(subscriptionModels({rpc:async()=>({data:[],nextCursor:'loop'})}),{subscription:'unsupported'});
+});
+test('字幕菜单只在订阅列表请求失败时使用可见文字模型缓存，关闭翻译不绑定服务',t=>{
+  const file=join(tmpdir(),'dragonbot-catalog-'+token()+'.json');
+  const text={visibility:'list',input_modalities:['text']};
+  writeFileSync(file,JSON.stringify({models:[
+    {...text,slug:'available',supported_reasoning_levels:['medium']},
+    {...text,slug:'hidden',hidden:true},{...text,slug:'unlisted',visibility:'hide'},
+    {...text,slug:'voice',input_modalities:['audio']},{slug:'unknown'}
+  ]}),{flag:'wx'});
+  t.after(()=>unlinkSync(file));
+  const cache=readModelCatalog(file,{visibleText:true});
+  assert.deepEqual([...cache.keys()],['available']);
+  const captionFallback=Array.from(cache,([id,row])=>({id,efforts:row.efforts,cached:true}));
+  const menu=models=>captionMenu({callSource:'subscription'},{hasApi:false,
+    catalog:{models,captionFallback,defaultModel:'configured'}});
+  const fallback=menu(null);
+  assert.deepEqual(fallback.map(v=>v.id),['subscription:gpt-6-luna','off','subscription:available','subscription:configured']);
+  assert.equal(fallback[1].translator,undefined);
+  assert.match(fallback[2].hint,/缓存/);
+  assert.deepEqual(fallback[2].translator,{source:'subscription',model:'available',effort:'medium'});
+  assert.deepEqual(menu([]).map(v=>v.id),['subscription:gpt-6-luna','off']);
+  assert.deepEqual(menu([{id:'online'}]).map(v=>v.id),['subscription:gpt-6-luna','off','subscription:online']);
 });
 test('thread accepts only the pinned text model, and defaults and realtime do not override model',async()=>{
   const session=new CodexSession(),observed=[];
@@ -336,6 +360,25 @@ test('subscription sight uses three in-call exchanges, current speech and only t
     assert.doesNotMatch(JSON.stringify(turns),/圆片在左边|旧书在桌上|验证码/);
   }
 });
+test('订阅通话只在助手转写结束时收尾一次，兼容增量和仅最终文本',async t=>{
+  const client=new Client(),ctrl=new AbortController(),finished=Promise.withResolvers(),events=[];
+  t.after(()=>ctrl.abort());
+  const hybrid={kind:'live-ja',listen(e){return e;},
+    output(e){events.push(e.delta);},finishOutput(){events.push('结束');}};
+  await connectSubscription({client,hybrid,signal:ctrl.signal,context:{},sdp:'offer',onClosed:finished.resolve});
+  client.notify('transcript/delta',{role:'user',delta:'听得到吗'});
+  client.notify('transcript/done',{role:'user',text:'听得到吗'});
+  client.notify('transcript/delta',{role:'assistant',delta:'聞こえて'});
+  client.notify('transcript/delta',{role:'assistant',delta:'るよ'});
+  assert.deepEqual(events,['聞こえて','るよ']);
+  client.notify('transcript/done',{role:'assistant',text:'聞こえてるよ'});
+  assert.deepEqual(events,['聞こえて','るよ','结束']);
+  client.notify('transcript/done',{role:'user',text:'那就好'});
+  client.notify('transcript/done',{role:'assistant',text:'うん'});
+  assert.deepEqual(events,['聞こえて','るよ','结束','うん','结束']);
+  ctrl.abort();
+  await finished.promise;
+});
 test('both local dubbing paths use subscription transcripts and only keep heard speech',async t=>{
   for(const language of ['ja','zh']){
     const client=new Client(),ctrl=new AbortController(),finished=Promise.withResolvers();
@@ -501,9 +544,21 @@ async function sightBrowser(timing,latency=0){
   }
   const view=runInNewContext(body+'\nsubscriptionView',env);
   await view(1,true,false,timing);
-  return {advance,sent,times:()=>sent.map(e=>e.at),hear:()=>env.sightJob.hear(),
+  return {advance,sent,times:()=>sent.map(e=>e.at),hear:ms=>env.sightJob.hear(ms),
     share:(on,screen=false)=>view(++env.camEpoch,on,screen,timing),setColor:c=>{color=c;}};
 }
+test('本地细节问题可以刷新静态画面，仍遵守采样间隔，过期请求不再补拍',async()=>{
+  const view=await sightBrowser({activeMs:2000,idleMs:10000});
+  await view.advance(1000);view.setColor(10);view.hear(2400);view.hear(2400);
+  await view.advance(2379);assert.deepEqual(view.times(),[380]);
+  await view.advance(2380);assert.deepEqual(view.times(),[380,2380]);
+  assert.equal(view.sent[1].color,10);
+  view.setColor(10);view.hear(200);
+  await view.advance(5000);assert.deepEqual(view.times(),[380,2380]);
+  view.hear(2400);await view.advance(5000);assert.deepEqual(view.times(),[380,2380,5000]);
+  view.hear(2400);await view.share(false);await view.advance(8000);
+  assert.deepEqual(view.times(),[380,2380,5000]);
+});
 test('subscription sight defaults to 2.5s during speech and 6s otherwise, preserving explicit previous values',async()=>{
   assert.deepEqual(sightPolicy(),{activeMs:2500,idleMs:6000});
   assert.deepEqual(sightPolicy({sightActive:5.2,sightIdle:14.8}),{activeMs:5200,idleMs:14800});

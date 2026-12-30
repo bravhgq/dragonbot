@@ -64,11 +64,15 @@ test('Local voice paths have portable defaults and support an authorized referen
 });
 
 test('Export never accepts a personal directory, binary model, login file or credentials', () => {
+  checkPath('AGENTS.md');
   for (const path of ['.env', 'local/config.json', 'src/../README.md', 'docs/../x.md', 'assets/voice.wav',
-                      'scripts/config.json', 'src/node_modules/code.js', 'voice/a.pth', 'web/pass.dpapi']) {
+                      'scripts/config.json', 'src/node_modules/code.js', 'voice/a.pth', 'web/pass.dpapi',
+                      'AGENTS.local.md', 'local/ngrok/agent.yml', 'astra-ngrok.dpapi']) {
     assert.throws(() => checkPath(path));
   }
   for (const text of ['sk-' + 'z'.repeat(32), 'appSecret=' + 'z'.repeat(48),
+                      'NGROK_AUTHTOKEN='+'a'.repeat(30),'ngrok config add-authtoken '+'x'.repeat(30),
+                      'a'.repeat(27)+'_'+'b'.repeat(20),'Authorization: Bearer '+'x'.repeat(28),
                       'C:' + '\\Users\\private\\Desktop', '-----BEGIN ' + 'PRIVATE KEY-----']) {
     assert.throws(() => checkText('example.md', text), error => !error.message.includes(text));
   }

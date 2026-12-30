@@ -11,6 +11,7 @@ import {setImmediate as flush} from 'node:timers/promises';
 import {createCalls,hasCallLink,desktopCallPort} from '../../src/calls/live.mjs';
 import {openPhoneSettings,phoneControl,phoneOrigin,phonePort,validTunnelToken} from '../../src/calls/phone-tunnel.mjs';
 import {connectorOptions,tunnel,probeFixed} from '../../src/calls/live-tunnel.mjs';
+import {verifyNgrok,installNgrok,usesNgrok} from '../../src/calls/ngrok.mjs';
 import {looksSecret} from '../../src/memory/guards.mjs';
 
 const origin='https://call.example.com',hostname='call.example.com';
@@ -103,6 +104,131 @@ test('fixed URLs are HTTPS DNS origins, with no browser credentials, private add
   assert(validTunnelToken(token)&&looksSecret(token));
   for(const bad of ['','cloudflared service install '+token,'123',token+'!',Buffer.from('{}').toString('base64')])
     assert(!validTunnelToken(bad));
+});
+
+test('新用户可从面板开启临时隧道预热，按伙伴保存，固定隧道和清除立即停用',async t=>{
+  const {open,profile}=settingsFixture(t);
+  const control=phoneControl({settings:profile,notify:()=>{},busy:()=>false});
+  assert.equal(control.standby(),false);
+  await control.handle({action:'save',mode:'quick',prewarm:true});
+  assert.equal(open().menu().prewarm,true);
+  assert.equal(control.standby(),true);
+  assert.equal(open('second').standby(),false);
+  await control.handle(edit);
+  assert.equal(control.standby(),false);
+  await control.handle({action:'save',mode:'quick',prewarm:false});
+  assert.equal(control.standby(),false);
+  assert.equal(open().menu().hasToken,true);
+  await control.handle({action:'clear'});
+  assert.equal(open().standby(),false);
+});
+
+test('面板绑定 ngrok 前先安装并验证，失败保留旧线路，令牌不进入面板状态',async t=>{
+  const {folder,open,profile}=settingsFixture(t);
+  const events=[],steps=[];
+  const secret=randomBytes(32).toString('base64url');
+  const fixedOrigin='https://demo123.ngrok-free.app';
+  let busy=true,fail=true;
+  const ctl=phoneControl({settings:profile,busy:()=>busy,notify:e=>events.push(e),
+    install:async(signal,{report})=>{signal.throwIfAborted();steps.push('install');report('downloading');},
+    verify:async({token,report})=>{
+      steps.push('verify');
+      assert.equal(token,secret);
+      if(fail)throw Error('route');
+      report('verifying');
+      return {external:true,origin:fixedOrigin,port:phonePort};
+    },probe:async(route,signal)=>{
+      signal.throwIfAborted();
+      assert.equal(route.ngrokToken,secret);
+      return 'verified';
+    }});
+  await ctl.handle(edit);
+  const bind={action:'ngrok',token:secret};
+  await ctl.handle(bind);assert.equal(events.at(-1).result,'busy');
+  busy=false;
+  await ctl.handle({action:'ngrok',token:'ngrok config add-authtoken '+secret});
+  assert.equal(events.at(-1).result,'ngrokToken');
+  assert.equal(steps.length,0);
+  await ctl.handle(bind);
+  assert.equal(events.at(-1).result,'route');
+  assert.deepEqual(ctl.route(),fixed);
+  fail=false;
+  await ctl.handle(bind);
+  assert.deepEqual(steps,['install','verify','install','verify']);
+  assert.equal(events.at(-1).result,'saved');
+  assert.equal(events.at(-1).ngrok,true);
+  assert.equal(open().route().ngrokToken,secret);
+  assert.equal(open('second').route(),null);
+  assert(usesNgrok(open().route()));
+  assert(!JSON.stringify(events).includes(secret));
+  for(const name of readdirSync(folder))assert(!readFileSync(join(folder,name)).includes(secret));
+  await ctl.handle({action:'save',mode:'quick'});
+  assert.equal(ctl.route(),null);
+  await ctl.handle({action:'ngrok',token:''});
+  assert.equal(ctl.route().origin,fixedOrigin);
+  await ctl.handle({action:'clear'});
+  assert.equal(open().savedNgrok(),null);
+  await ctl.handle({action:'ngrok',token:''});
+  assert.equal(events.at(-1).result,'ngrokToken');
+});
+
+test('下载中取消 ngrok 安装不会覆盖当前通话设置',async t=>{
+  const {profile}=settingsFixture(t);
+  const events=[];
+  const ctl=phoneControl({settings:profile,busy:()=>false,notify:e=>events.push(e),
+    install:async(signal,{report})=>{
+      report('downloading');
+      await once(signal,'abort');
+      signal.throwIfAborted();
+    },verify:()=>assert.fail('已取消')});
+  await ctl.handle(edit);
+  const work=ctl.handle({action:'ngrok',token:randomBytes(28).toString('base64url')});
+  assert.equal(events.at(-1).result,'downloading');
+  assert.throws(ctl.route,{code:'testing'});
+  await ctl.handle({action:'cancel'});
+  await work;
+  assert.equal(events.at(-1).result,'cancelled');
+  assert.deepEqual(ctl.route(),fixed);
+});
+
+test('ngrok 安装拒绝替换包和损坏的已安装文件',async t=>{
+  const {folder}=settingsFixture(t);
+  const signal=new AbortController().signal;
+  const download=async(url,options)=>{
+    assert.equal(new URL(url).host,'bin.equinox.io');
+    assert.equal(options.redirect,'error');
+    return new Response('invalid archive');
+  };
+  await assert.rejects(installNgrok(signal,{folder,download}),/integrity/);
+  assert.deepEqual(readdirSync(folder),[]);
+  writeFileSync(join(folder,'ngrok.exe'),'invalid executable');
+  await assert.rejects(installNgrok(signal,{folder,download:()=>assert.fail('不可覆盖')}),/integrity/);
+});
+
+test('固定域名必须在重新连线后仍然一致，且通过 HTTPS 随机挑战',async t=>{
+  const ac=new AbortController(),url='https://test-only-example.ngrok-free.dev';
+  let starts=0,stops=0;
+  const connect=async opts=>{
+    assert.equal(opts.pending,true);
+    if(++starts===2)assert.equal(opts.origin,url);
+    return {origin:url,stop(){stops++;}};
+  };
+  try{
+    const route=await verifyNgrok({signal:ac.signal,probe:async(fixed,signal,options)=>{
+      assert.equal(stops,1);
+      return probeFixed(fixed,signal,{...options,verify:async(host,path,proof)=>{
+        const r=await local(5201,path,null,{host:new URL(host).host});
+        assert.equal(r.status,200);assert.equal(r.data,proof);
+      }});
+    },connect,pause:0});
+    assert.deepEqual(route,{origin:url,port:5201,external:true});
+    assert.equal(starts,2);assert.equal(stops,2);
+    await assert.rejects(verifyNgrok({signal:ac.signal,pause:0,connect,probe:async()=>'route'}),/route/);
+    await assert.rejects(verifyNgrok({signal:ac.signal,pause:0,
+      connect:async()=>({origin:'https://unrelated.example.com',stop(){}}),
+      probe:()=>assert.fail('拦截未授权域名')}),/domain/);
+  }catch(e){if(e.code==='EADDRINUSE')t.skip('该端口已占用');else throw e;}
+  finally{ac.abort();}
 });
 
 test('quick and named connector commands are separate. Only the named connector receives its credential',async()=>{

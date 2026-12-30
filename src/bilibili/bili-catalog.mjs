@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {BiliError,card,linkOf,validBV,videoRef,parseVideoLink,readVideo,publicText,tidy} from './bili-web.mjs';
 import {validateQuery,webMode,searchEngine} from '../search/web.mjs';
 import {looksSecret,sensitive} from '../memory/memory.mjs';
@@ -16,6 +17,17 @@ const negative=/(?:别|不要|不许|不准|不用|禁止|先不|不要再|不�
 const deniedWords=/SESSDATA|bili_jct|qrcode_key|access[_-]?token|refresh_token|cookie\s*[:=]/i;
 const mathFocus=/数学|猜想|方程|圆周率|几何|微积分|函数|代数|概率|数论|素数|傅里叶|定理|悖论|证明|积分|导数|拓扑|黎曼|矩阵|线性|勾股|分形|圆锥曲线|极限|对数|抛物线|阶乘|高斯|微分|三角形|正弦|双曲|正多面体|欧拉|虚数/;
 const pickLane=(t,cursor)=>lanes.find(l=>t&&(l.match.test(t)||l.id==='math'&&mathFocus.test(t)))??lanes[cursor%lanes.length];
+// 仅私聊主动分享参考近期话题。匹配在本机完成，搜索时只传固定分区词。
+function shareLane(context,log,cursor){
+  const tried=new Set(log.slice(0,2).map(v=>v.lane));
+  const pool=lanes.slice(cursor).concat(lanes.slice(0,cursor)).filter(l=>!tried.has(l.name));
+  for(const turn of context.slice(-3).reverse()){
+    const text=String(turn.user??'').split('\n')[0];
+    const lane=pool.find(l=>l.match.test(text));
+    if(lane)return lane;
+  }
+  return pool[0]??pickLane('',cursor);
+}
 const builtIn=/^(?:热门|随便|随机|换一个|来一个|科技|AI|AI\s*科技|数学|科普|数学科普|二次元|动漫|动画|游戏|整活|搞笑|鬼畜|搞笑鬼畜)$/i;
 export function biliIntent(text,web={}){
   if(typeof text!=='string'||text.length>6000||looksSecret(text))return null;
@@ -107,7 +119,7 @@ export function createReader({io,model,exa,credentials=()=>null,now=Date.now,ffm
     }
   }
   const ensure=live=>{if(!live())throw new BiliError('cancelled');};
-  async function find(lane,{log,keyword,allowExa,live,progress,topic}){
+  async function find(lane,{log,keyword,allowExa,exaOnly,live,progress,topic}){
     const used=new Set(log.map(x=>x.bvid)),titles=new Set(log.map(x=>strip(x.title))),pool=new Map(),spares=[];
     const eligible=v=>v&&!used.has(v.bvid)&&!titles.has(strip(v.title))&&!block.test(v.title+' '+v.about)&&!badInput(v.title+' '+v.about);
     const math=lane.id==='math'&&!keyword;
@@ -138,17 +150,18 @@ export function createReader({io,model,exa,credentials=()=>null,now=Date.now,ffm
         ensure(live);for(const c of more)remember(c);
       }
     }
-    if(!pool.size&&allowExa&&exa?.available()){
+    if(!pool.size&&!limited&&allowExa&&exa?.available(exaOnly)){
       const keywordText=keyword||(explicitMath?'趣味数学 直观几何 数学可视化 科普':lane.query);
       if(!validateQuery(keywordText)||sensitive(keywordText))throw new BiliError('private');
-      // Only a fixed topic or an explicit /B站 keyword, never QQ context.
-      const pages=await cached('exa:'+keywordText,async()=>{
+      // 只传固定选题或 /B站 明确指定的公开关键词。切换搜索服务后不复用另一服务的结果。
+      const key=createHash('sha256').update(keywordText).digest('hex');
+      const pages=await cached((exaOnly?'exa:':'auto:')+key,async()=>{
         progress('exa');
-        const hits=await exa.search('site:www.bilibili.com/video/ '+keywordText+' 哔哩哔哩 视频',new Date(now()).toISOString().slice(0,10),'share');
+        const hits=await exa.search('site:www.bilibili.com/video/ '+keywordText+' 哔哩哔哩 视频',new Date(now()).toLocaleDateString('zh-CN'),'video',exaOnly);
         return hits.flatMap(h=>{
           const b=parseVideoLink(h.url);
           if(!validBV(b?.bvid))return [];
-          return [{bvid:b.bvid,title:publicText(h.title,95),channel:'',about:publicText(h.excerpt,160),indexOnly:true}];
+          return [{bvid:b.bvid,page:b.page,title:publicText(h.title,95),channel:'',about:publicText(h.excerpt,160),indexOnly:true}];
         });
       }).catch(()=>[]);
       ensure(live);for(const c of pages)remember(c,true);
@@ -159,7 +172,7 @@ export function createReader({io,model,exa,credentials=()=>null,now=Date.now,ffm
     const offset=poolList.length>12?(log.length*3)%poolList.length:0;
     return poolList.slice(offset).concat(poolList.slice(0,offset)).slice(0,12);
   }
-  async function run(mode,{ref,question='',topic='',keyword='',context=[],log=[],cursor=0,allowExa=false,live=()=>true,progress=()=>{},message='',previous=''}={}){
+  async function run(mode,{ref,question='',topic='',keyword='',context=[],log=[],cursor=0,allowExa=false,exaOnly=false,live=()=>true,progress=()=>{},message='',previous=''}={}){
     const start=now(),timely=()=>live()&&now()>=start&&now()-start<95000;
     ensure(timely);
     async function infer(job){
@@ -170,12 +183,13 @@ export function createReader({io,model,exa,credentials=()=>null,now=Date.now,ffm
     }
     let choice,lane;
     if(!ref){
-      lane=pickLane(topic,cursor);
+      lane=mode==='share'&&!topic?shareLane(context,log,cursor):pickLane(topic,cursor);
       if(keyword&&(!allowExa||!validateQuery(keyword)||keyword.length>36||sensitive(keyword)))throw new BiliError('keyword');
-      const options=await find(lane,{log,keyword,allowExa,live:timely,progress,topic});
+      // 公开评论延续原来的榜单和 Exa 通道，不引入私聊选题或付费搜索。
+      const options=await find(lane,{log,keyword,allowExa,exaOnly:mode==='comment'||exaOnly,live:timely,progress,topic});
       const pick=options.length===1?1:(await infer({mode:'choose',topic:keyword||lane.name,choices:options})).choice;
       if(!Number.isInteger(pick)||pick<1||pick>options.length)throw new BiliError('empty');
-      choice=options[pick-1];ref={bvid:choice.bvid};
+      choice=options[pick-1];ref={bvid:choice.bvid,page:choice.page??1};
     }
     ensure(timely);progress('read');
     const v=await readVideo(io,ref,{account:credentials(),live:timely,quick:['comment','share','pick'].includes(mode),ffmpeg});

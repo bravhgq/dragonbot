@@ -460,28 +460,54 @@ function Update-CompanionAvatars([string]$chosen){
     }finally{$script:profileSync=$before}
 }
 function Show-ProviderFields {
+    $uiCompanionDeepSearchHint.Visibility=if($uiCompanionDeepSearch.IsChecked){'Visible'}else{'Collapsed'}
     $uiCompanionCustomBlock.Visibility=if('custom' -in $script:routes.Values){'Visible'}else{'Collapsed'}
     foreach($route in $script:loginFields.Keys){
         $field=$script:loginFields[$route]
-        $field.block.Visibility=if($route -in $script:routes.Values){'Visible'}else{'Collapsed'}
+        $field.block.Visibility=if($route -in $script:routes.Values -or ($route -eq 'deepseek' -and $uiCompanionDeepSearch.IsChecked)){'Visible'}else{'Collapsed'}
     }
-    $uiCompanionPrivacy.Text=if($script:routes.Values -notcontains 'subscription' -or (Get-ActiveProviders).Count -gt 1){
+    $uiCompanionPrivacy.Text=if($uiCompanionDeepSearch.IsChecked -or $script:routes.Values -notcontains 'subscription' -or (Get-ActiveProviders).Count -gt 1){
         '每个服务只用自己的密钥，由 Windows 加密保存。所选服务会收到对应任务所需的对话、相关记忆或画面。'
     }else{'使用本机 Codex 登录的 ChatGPT 账号。订阅额度用完不会自动切换到 API。'}
     Update-CatalogStatus
 }
-function Set-CompanionRoute([string]$role,[string]$route){
+function Set-CompanionRoute([string]$role,[string]$route,[string]$model='',[string]$effort=''){
     $before=$script:profileSync
     try{
         $script:profileSync=$true
         $old=$script:routes[$role]
         if($old){Save-RouteDraft $role}
+        # 同一服务内切换预设，也要先保存旧选择，再覆盖指定的模型和推理档位。
+        if($model){$script:routeDrafts[$route][$role]=$model}
+        if($effort){$script:routeDrafts[$route][$role+'Level']=$effort}
         Close-ModelChoices
         $script:routes[$role]=$route
         if($old -and $old -notin $script:routes.Values){Stop-CompanionLookup $old}
         $script:fields[$role].source.SelectedValue=$route
         Set-ModelChoices $role
     }finally{$script:profileSync=$before}
+}
+function Set-CompanionCallPreset([string]$route){
+    if($script:profileSync -or $script:bookFault -or !$script:profileDraft -or !$uiCompanionApi.IsChecked -or !$uiCompanionCallPresets.IsEnabled){return}
+    $script:profileSync=$true
+    try{
+        if($route -eq 'deepseek'){
+            if($script:hasDeepKey -and !$uiCompanionUseDeepLocal.IsChecked){
+                $uiCompanionUseDeepLocal.IsChecked=$true
+                Reset-ProviderModels deepseek
+            }
+            Set-CompanionRoute voice deepseek 'deepseek-flash' 'none'
+            Set-CompanionRoute aux deepseek 'deepseek-flash' 'none'
+            $label='DeepSeek 快速'
+        }elseif($route -eq 'subscription'){
+            Set-CompanionRoute voice subscription '@live'
+            Set-CompanionRoute aux subscription
+            $label='GPT-Live 订阅'
+        }else{return}
+        Show-ProviderFields
+    }finally{$script:profileSync=$false}
+    Set-CompanionDirty $true
+    Set-CompanionMessage "已预填「$label」，聊天设置不变。请点「$($uiCompanionSave.Content)」。"
 }
 function Set-CompanionSection([bool]$api){
     $script:settingSection=$true
@@ -579,6 +605,7 @@ function Update-ProfileHints {
             elseif($route -eq 'custom'){'本地服务无需密钥时可留空'}
             else{'粘贴当前服务的 API Key'}
     }
+    $uiCompanionCallPresets.IsEnabled=!$script:bookFault
     $uiCompanionSave.IsEnabled=!$script:bookFault -and ($script:profileDirty -or $script:profileNew)
     $uiCompanionSave.Content=if(!$uiCompanionEnabled.IsChecked){'保存并暂停'}else{'保存并应用'}
     $uiCompanionCancel.Content=if($script:profileNew){'取消'}else{'还原'}
@@ -613,6 +640,7 @@ function Clear-CompanionEditor {
         Stop-CompanionLookup
         $script:profilePanel=''
         $script:profileDraft=$null
+        $uiCompanionCallPresets.IsEnabled=$false
         $uiCompanionPersona.Tag=$uiCompanionVoiceStyle.Tag=$null
         $script:profileDirty=$false
         $script:profileNew=$false
@@ -644,6 +672,7 @@ function Open-CompanionEditor([string]$id,[bool]$api=$false,[bool]$whale=$false)
         foreach($field in $script:loginFields.Values){$field.box.Clear();$field.clear.IsChecked=$false}
         $uiCompanionUseEnv.IsChecked=[bool]$entry.useEnv
         $uiCompanionUseDeepLocal.IsChecked=[bool]$entry.useDeepLocal
+        $uiCompanionDeepSearch.IsChecked=[bool]$entry.enableDeepSearch
         $script:hasDeepKey=[IO.File]::Exists((Join-Path $dir 'deepseek.dpapi')) -or [bool][Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User')
         $uiCompanionEnabled.IsChecked=[bool]$entry.enabled
         $script:routeDrafts=Get-ModelDrafts $entry
@@ -736,7 +765,11 @@ function Save-RouteSettings($next){
             $next.($props.window)=[int]$draft.window
         }
     }
-    foreach($route in Get-ActiveProviders){
+    $next.enableDeepSearch=[bool]$uiCompanionDeepSearch.IsChecked
+    $providers=@(Get-ActiveProviders)
+    # 仅搜索时也可保存伙伴专用密钥，不把检索当成聊天模型拉取目录。
+    if($next.enableDeepSearch -and 'deepseek' -notin $providers){$providers+='deepseek'}
+    foreach($route in $providers){
         if($route -eq 'subscription'){continue}
         $secret=Get-ProviderSecret $route
         $field=$script:loginFields[$route]
@@ -858,6 +891,13 @@ $uiCompanionCancel.Add_Click({
 })
 $uiCompanionUse.Add_Click({if(!$script:profileNew){Show-CompanionPanel $script:profilePanel}})
 $uiCompanionSave.Add_Click({Save-CompanionEditor})
+$uiCompanionDeepSearch.Add_Click({
+    if($script:profileSync){return}
+    Show-ProviderFields
+    Set-CompanionDirty $true
+})
+$uiCompanionDeepQuick.Add_Click({Set-CompanionCallPreset deepseek})
+$uiCompanionLiveQuick.Add_Click({Set-CompanionCallPreset subscription})
 $uiCompanionFile.Add_Click({Open-AstraDocument $uiCompanionFile.Tag})
 $uiCompanionVoiceFile.Add_Click({Open-AstraDocument $uiCompanionVoiceFile.Tag})
 $uiCompanionReloadAvatar.Add_Click({Update-CompanionAvatars ([string]$uiCompanionAvatar.SelectedValue)})

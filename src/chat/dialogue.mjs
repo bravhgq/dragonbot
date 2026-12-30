@@ -22,7 +22,7 @@ import {createRecall,showNotes} from '../memory/recall.mjs';
 import {introduction} from './persona.mjs';
 import {pictures,PictureError} from './vision.mjs';
 import {history as chatHistory,initial,daily,delay,eligible,context,localTime,outreach,browsing,canBrowse,inWindow,looksSecret,sensitive,learn,command,describe,savedTurns,restorable} from '../memory/memory.mjs';
-const help='我是 Astra，住在山顶天文台的银龙。照片、梗图和 GIF 都可以发给我。\n/B站  刷视频、指定分区或发 BV 号聊梗\n/B站 状态  查看小号、分享、回复和评论开关\n/B站 最近  最近看过的片单\n想听声音就说「打个电话吧」，想让我看看就说「咱们视频一下」\n/通话 或 /视频通话  使用通话中心选好的声音，接听前也能切换\n/中文通话 或 /中文视频通话  直接准备中文声线\n在电脑「通话中心」里可直接拨号、选择声线、设置手机接听时是否开镜头\n/原版通话  这次关闭日语加速\n/语音回复 开 或 关  短消息用语音回复\n/语音回复 中文 或 日语  切换语音条语言，声线在电脑的「QQ」页选择\n/附带中文 开 或 关  语音后另发一条中文\n/声线  切换原生音色（Harema、Marin、Bailin 等），不限定回复语言\n/挂断  挂断或取消邀请\n/搜索 关键词  查公开资料\n/搜索引擎  查看或切换 Exa 和 OpenAI\n/出处  看刚才那条的来源\n/联网  查看搜索模式，支持 开、手动、关\n/人格  让我自我介绍\n/记忆 [页码]  查看长期记忆\n/回忆 主题  搜索相关记忆\n/记住 内容  固定一条偏好\n/忘记 编号  删除一条\n/上下文  查看原话、摘要和缓存用量\n/摘要  查看本机对话摘要\n/清空  清空近期上下文\n/清空记忆  删除全部记忆前确认\n/连发 开 或 /连发 关\n/连发 测试  试试三条消息\n/跟进 [页码]  查看待跟进的事\n/取消跟进 编号  取消一件\n/主动  查看主动聊天状态\n/主动 开 或 /主动 关\n/主动联网 开 或 /主动联网 关\n/状态  查看连接及用量';
+const help='我是 Astra，住在山顶天文台的银龙。照片、梗图和 GIF 都可以发给我。\n/B站  刷视频、指定分区或发 BV 号聊梗\n/B站 状态  查看小号、分享、回复和评论开关\n/B站 最近  最近看过的片单\n想听声音就说「打个电话吧」，想让我看看就说「咱们视频一下」\n/通话 或 /视频通话  使用通话中心选好的声音，接听前也能切换\n/中文通话 或 /中文视频通话  直接准备中文声线\n在电脑「通话中心」里可直接拨号、选择声线、设置手机接听时是否开镜头\n/原版通话  这次关闭日语加速\n/语音回复 开 或 关  短消息用语音回复\n/语音回复 中文 或 日语  切换语音条语言，声线在电脑的「QQ」页选择\n/附带中文 开 或 关  语音后另发一条中文\n/声线  切换原生音色（Harema、Marin、Bailin 等），不限定回复语言\n/挂断  挂断或取消邀请\n/搜索 关键词  查公开资料\n/搜索引擎  查看或切换 DeepSeek、Exa 和 OpenAI\n/出处  看刚才那条的来源\n/联网  查看搜索模式，支持 开、手动、关\n/人格  让我自我介绍\n/记忆 [页码]  查看长期记忆\n/回忆 主题  搜索相关记忆\n/记住 内容  固定一条偏好\n/忘记 编号  删除一条\n/上下文  查看原话、摘要和缓存用量\n/摘要  查看本机对话摘要\n/清空  清空近期上下文\n/清空记忆  删除全部记忆前确认\n/连发 开 或 /连发 关\n/连发 测试  试试三条消息\n/跟进 [页码]  查看待跟进的事\n/取消跟进 编号  取消一件\n/主动  查看主动聊天状态\n/主动 开 或 /主动 关\n/主动联网 开 或 /主动联网 关\n/状态  查看连接及用量';
 function pictureSummary(response){
   const scene=response?.scene;
   return typeof scene==='string'&&!sensitive(scene)?scene.slice(0,180):'';
@@ -153,7 +153,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   const allowVoiceWeb=()=>webMode(data)==='auto'&&searchEngine(data)==='exa'&&!!exa&&!!readExa;
   const voice=voiceFactory?.({
     callDefaults:()=>canCall()?callPreferences():{callMode:'live',cameraMode:'off'},
-    callTuning:()=>tuning(canCall()?data:null),
+    callTuning:()=>tuning(canCall()?data:null),autoPause:()=>!acceptsCallOption('asrPauseMs',data?.asrPauseMs),
     conversionSettings:()=>canCall()?rvcSelection(data,rvc):null,
     previewVoice:()=>canCall()?effectiveVoice(data,...profiles):undefined,
     recordingDefault:()=>canCall()?recordingMode(data.autoRecord):'off',
@@ -220,7 +220,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       if(!pending)state('online');
       return result.reaction;
     },
-    async delegate({question,history,callContext,callTimeline,subscriptionPhone,alive,hybrid=false,language='ja',signal,frame,subscriptionView,screen=false,proactive=false,
+    async delegate({question,history,callContext,callTimeline,subscriptionPhone,onVoiceDraft,alive,hybrid=false,language='ja',signal,frame,subscriptionView,screen=false,proactive=false,
       previousTopic='',opener='',scene=false,unanswered=false,audioOnly=false,topicContext,topicIdeas=false}){
       const version=privacyVersion,connection=profileGeneration;
       const ok=()=>canCall()&&alive()&&!signal?.aborted&&version===privacyVersion&&connection===profileGeneration;
@@ -289,7 +289,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         ctx.signal=signal;
         if(safeCallText(subscriptionView))ctx.subscriptionView=subscriptionView;
       }
-      ctx.web=!past&&!subscriptionView&&allowVoiceWeb()&&!frame?webPlan({...data},question,false):{reason:'off'};
+      ctx.web=!past&&!subscriptionView&&allowVoiceWeb()&&!frame?webPlan({...data},question,false,searches,exa):{reason:'off'};
       if(hybrid){
         Object.assign(ctx,{hybrid:true,language,signal,frame,screen:!!(frame||ctx.subscriptionView)&&screen,summary:data.digest?.text?.slice(-1000)});
         if(snapshot){
@@ -301,6 +301,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       }
       const messages=chatHistory(prior);
       if(local)ctx.beforeCall=messages.length;
+      if(local&&onVoiceDraft&&companion.callSource==='deepseek')ctx.onVoiceDraft=part=>{if(ok())onVoiceDraft(part);};
       messages.push(...transcript(heard));
       calls++;
       const result=await ask(messages,question,ctx);
@@ -380,7 +381,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     cancelDelivery();
     callQuestion=null;
     if(discard){
-      privacyVersion++;
+      privacyVersion++;exa?.clear?.();
       reviewScope.abort();reviewScope=new AbortController();reviews=Promise.resolve();
     }
     return voice?.stop('ended',discard);
@@ -549,7 +550,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     if(data)daily(data,now());
     const speech=qqVoices();
     if(name==='online'&&running&&!online)name='local';
-    report(fault?'memoryError':name,{qqState,calls,tokens,handled,bubbles,searches,exaCalls,webCalls,searchEngine:engineName(data),webMode:webMode(data),multiReply:multiEnabled(data),notes:data?.notes.length??0,
+    report(fault?'memoryError':name,{qqState,calls,tokens,handled,bubbles,searches,exaCalls,webCalls,searchEngine:engineName(data,exa),deepSearch:exa?.name==='DeepSeek',webMode:webMode(data),multiReply:multiEnabled(data),notes:data?.notes.length??0,
       ...memory.stats(session,data?.digest),retrieval:recall.mode,hits:lastHits,turns:data?.turns?.length??0,proactive:!!data?.enabled,waiting:!!data?.waiting,pushed:data?.pushed??0,pushLimit:outreach.limit,
       browsePreference:data?.browseEnabled!==false,browseEnabled:!!data&&browsing(data),browsed:data?.browsed??0,browseLimit:outreach.lookups,
       ...(bili&&data?{biliEnabled:biliOptions(data).enabled,biliSharing:biliOptions(data).sharing,biliReplies:biliOptions(data).replies,biliComments:biliOptions(data).comments,biliCount:data.biliLog?.length||0}:{}),
@@ -578,7 +579,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         if(change.notes)recall.prune(next);
         storage.save(next);
       }catch{return 'storage';}
-      data=next;lastHits=0;privacyVersion++;
+      data=next;lastHits=0;privacyVersion++;exa?.clear?.();
       if(!change.notes||change.turns||change.digest||change.callSummary){
         if(change.turns)session=change.turns.slice();
         callQuestion=null;lastLinks=[];publishSources([]);
@@ -605,9 +606,10 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     else if(name==='browsePreference'&&toggle)command(next,'/主动联网 '+toggle,now());
     else if(name==='webMode'&&['auto','manual','off'].includes(value)){
       webPlan(next,'/联网 '+({auto:'开',manual:'手动',off:'关'})[value],false);
-    }else if(name==='searchEngine'&&['Exa','OpenAI'].includes(value)){
+    }else if(name==='searchEngine'&&['Exa','DeepSeek','OpenAI'].includes(value)){
       if(!officialChat(companion)&&value==='OpenAI')return 'invalid';
-      webPlan(next,'/搜索引擎 '+value,false);
+      if(value==='DeepSeek'&&exa?.name!=='DeepSeek')return 'invalid';
+      webPlan(next,'/搜索引擎 '+value,false,searches,exa);
     }else if(name==='voiceChoice'&&(canUseVoice(value,...profiles)||findPersonal(data,value))){
       next.voiceChoice=value;
     }else if(name==='autoRecord'&&recordingMode(value)===value){
@@ -617,7 +619,11 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     }else if(name==='cameraMode'&&cameraMode(value)===value){
       next.cameraMode=value;
     }else if(acceptsCallOption(name,value,ttsVoices)){
-      if(name==='captionModel'&&(companion.localAsr||!translators.has(value)))return 'invalid';
+      if(name==='captionModel'){
+        const valid=companion.localAsr?['auto','off'].includes(value):
+          value==='off'?captionModels.some(c=>c.id==='off'):translators.has(value);
+        if(!valid)return 'invalid';
+      }
       next[name]=value;
     }else if(!setRvcOption(next,rvc,name,value))return 'invalid';
     const before=data;
@@ -704,7 +710,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   function clear(){
     stopCall(true);
     lastLinks=[];publishSources([]);
-    data.browseHistory=[];data.sharedPages=[];data.biliLog=[];bili?.clear();
+    data.browseHistory=[];data.sharedPages=[];data.biliLog=[];bili?.clear();exa?.clear?.();
     session=[];lastHits=0;clearFollowUps(data);data.previous='';data.digest=null;memory.reset();
     data.callSummary=null;data.pendingCalls=[];data.callReviewFailed=false;
   }
@@ -769,11 +775,11 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   }
   async function lookup(query,time,style,live){
     const useExa=searchEngine(data)==='exa';
-    if(useExa&&!exa?.available())throw new ExaError(exa?'cooldown':'unavailable');
+    if(useExa&&!exa?.available(data.exaOnly))throw new ExaError(exa?'cooldown':'unavailable');
     calls++;searches++;state('searching');
     if(useExa){
       exaCalls++;webCalls++;
-      const pages=await exa.search(query,time,style);
+      const pages=await exa.search(query,time,style,data.exaOnly);
       if(!live()||!pages.length)return {verified:false};
       calls++;state('reading');
       const digest=await readExa(query,time,style,pages);
@@ -850,7 +856,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     let r;
     try{
       r=await bili.run(intent.kind,{ref:intent.ref,topic:intent.topic,keyword:intent.keyword,question:intent.question,
-        log:data.biliLog??[],cursor,allowExa:searchEngine(data)==='exa',context:session.slice(-3),live,progress:meterBili});
+        log:data.biliLog??[],cursor,allowExa:searchEngine(data)==='exa',exaOnly:data.exaOnly,context:session.slice(-3),live,progress:meterBili});
     }catch(e){
       if(live()){await say(friendlyBiliError(e));state('online');}
       return;
@@ -880,7 +886,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     reserveLookup(data,'bili');
     if(!save())return null;
     state('biliReading');
-    const r=await bili.run('share',{cursor,log:data.biliLog??[],allowExa:searchEngine(data)==='exa',
+    const r=await bili.run('share',{cursor,log:data.biliLog??[],allowExa:searchEngine(data)==='exa',exaOnly:data.exaOnly,
       live,context:session.slice(-3),progress:meterBili});
     if(!live()||!r?.video)return null;
     rememberVideo(data,r,now(),false);
@@ -971,7 +977,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     }
     const secret=looksSecret(text);
     const priorWeb=data.webMode;
-    const web=secret||text.length>6000?{}:webPlan(data,text,!!images.length,searches);
+    const web=secret||text.length>6000?{}:webPlan(data,text,!!images.length,searches,exa);
     if(bili&&priorWeb!==data.webMode)bili.changed({...data,webMode:priorWeb},data);
     const video=bili&&!secret&&!images.length?biliIntent(text,web):null;
     if(video)return watchBili(msg,video,version,connection);
@@ -989,7 +995,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       text==='/摘要'?showSummaries():
       text==='/连发 测试'||text==='/连发测试'?preview:
       text==='/帮助'||text==='/help'?(companion.legacy?help:help.replace(/^.*?。/,()=>introduction())):
-      text==='/状态'||text==='/status'?companion.name+' 在线 · '+chatLabel(companion)+'\n本次连接已调用 '+calls+' 次，共 '+tokens+' tokens。\n自然连发'+(multiEnabled(data)?'已开':'已关')+' · 已回复 '+handled+' 轮，共 '+bubbles+' 条。\n'+webSummary(data,searches)+'本次用 Exa 搜了 '+exaCalls+' 次。\n'+describeContext()+'\n记忆检索 · '+recall.mode+'，上次选中 '+lastHits+' 条。\n'+describe(data,now()):
+      text==='/状态'||text==='/status'?companion.name+' 在线 · '+chatLabel(companion)+'\n本次连接已调用 '+calls+' 次，共 '+tokens+' tokens。\n自然连发'+(multiEnabled(data)?'已开':'已关')+' · 已回复 '+handled+' 轮，共 '+bubbles+' 条。\n'+webSummary(data,searches,exa)+'本次外部搜索请求 '+exaCalls+' 次。\n'+describeContext()+'\n记忆检索 · '+recall.mode+'，上次选中 '+lastHits+' 条。\n'+describe(data,now()):
       web.local??multiCommand(data,text)??command(data,text,now(),clear);
     if(local===null&&text.startsWith('/回忆')){
       const query=text.slice(3).trim();
@@ -1067,7 +1073,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         const final=await phrase(result,web.direct??web.caption??text,query,ctx,scene,style)??result;
         if(connection!==generation)return;
         sources=result.links??[];
-        const showLinks=searchEngine(data)==='openai'||wantsCitation(text,!!images.length);
+        const showLinks=searchEngine(data)==='openai'||wantsCitation(text,!!images.length)||/(?:视频|测评|B\s*站|哔哩哔哩)/iu.test(text);
         response=showLinks?{out:final.out,scene,withoutLinks:final.withoutLinks}:{out:final.plain,scene};
       }
     }catch(e){
@@ -1076,6 +1082,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       const network=networkFailure(e);
       const problem=e instanceof ExaError?(
         e.reason==='private'?unsafeSearch:
+        engineName(data,exa)==='DeepSeek'?'这次联网搜索没能取得结果，稍后可以再试。普通聊天照常。':
         ['limit','cooldown'].includes(e.reason)?(officialChat(companion)?'Exa 这会儿限流了。晚点再查，或者发 /搜索引擎 OpenAI 切回去。':'Exa 暂时限流了，晚点再查吧。'):
         e.reason==='timeout'?'Exa 这次查得有点久，先不瞎猜。':'这次没能从 Exa 拿到资料，普通聊天照常。'):
         e.missingChatKey?'聊天还没配密钥。请在「模型与密钥」里填写，或把聊天也切到 ChatGPT 订阅。':
@@ -1084,6 +1091,8 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         e.subscription==='missing'?'电脑上没找到 Codex，请先安装并登录 ChatGPT。':
         e.subscription==='model'?'选的订阅模型暂时不可用，请在「模型与密钥」刷新列表，换一个或选「跟随 Codex」。':
         e.subscription==='unsupported'?'这个 Codex 版本或账号暂不支持这项功能。':
+        e.subscription==='connection'&&e.stage==='proxy'?'订阅代理不可用。请确认 Clash 已启动，并在「偏好设置 → 网络代理」检测连接。':
+        e.subscription==='timeout'&&e.stage==='reply'?'订阅服务已收到请求，但回复超时了。请稍后重试。':
         e.subscription==='timeout'?'订阅回复超时了，可以在电脑的「偏好设置 → 网络代理」检测连接。':
         e.subscription==='connection'?'暂时连不上订阅服务，可以在电脑的「偏好设置 → 网络代理」检测连接。':
         e.subscription?'订阅连接暂时没成功，请在电脑的「模型与密钥」里检查登录。':
@@ -1099,7 +1108,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         network==='connection'?'暂时连不上 API，请检查服务地址和电脑的「偏好设置 → 网络代理」。':
         '暂时没连上模型，稍后再试。';
       await reply(msg,problem,{connection});
-      state(searching?'webError':'apiError',{http:Number(e.http)||0,network,...(e.subscription?{subscription:e.subscription}:{})});return;
+      state(searching?'webError':'apiError',{http:Number(e.http)||0,network,...(e.subscription?{subscription:e.subscription,subscriptionStage:e.stage,subscriptionAttempts:e.attempts}:{})});return;
     }
     if(connection!==generation)return;
     const spoken=ctx.qqVoice&&!searching?voiceLine(response,ctx.qqVoiceLanguage):null;
@@ -1224,7 +1233,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       if(!save())return;
       const choice=test?null:dueFollowUp(data,start);
       const ctx=context(data,start,test?'test':'active',choice);
-      const available=searchEngine(data)==='exa'?exa?.available()&&readExa:search;
+      const available=searchEngine(data)==='exa'?exa?.available(data.exaOnly)&&readExa:search;
       if(!test&&available&&composeSearch&&canBrowse(data))ctx.browseTopics=browseTopics(data,session,start);
       if(data.notes.length)ctx.notes=await recall.search(data,'',{turns:session,mode:ctx.mode,topic:ctx.topic});
       if(!live())return current()&&state('online');

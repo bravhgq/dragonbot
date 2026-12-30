@@ -116,7 +116,10 @@ window.AstraBreeze.stop=function(ctx,bus,sources){
   const now=ctx.currentTime,end=now+.005;
   const fade=ctx.state==='running';
   if(fade){
-    bus.gain.setValueAtTime(1,now);
+    // 抢话时可能已经在降音。取消未完成的音量恢复，从当前电平淡出。
+    const level=bus.gain.value??1;
+    bus.gain.cancelScheduledValues?.(now);
+    bus.gain.setValueAtTime(level,now);
     bus.gain.linearRampToValueAtTime(0,end);
   }
   for(const node of list){

@@ -73,11 +73,13 @@ function phraseDelivery(){
 // Start a complete Mandarin clause while Live is still composing the next.
 // Keep short pickups ("嗯，", "好，") with the answer, and never split a
 // thousands separator even when its following digits arrive in another event.
-function mandarinBoundary(text){
+function mandarinBoundary(text,firstReply){
   let letters=0;
   for(let i=0;i<text.length;i++){
     if(/[\p{Script=Han}a-zA-Z]/u.test(text[i]))letters++;
-    if(letters>=6&&/[，,；;]/.test(text[i])&&!/\d/.test(text[i-1]))return i+1;
+    if(!/[，,；;]/.test(text[i])||/\d/.test(text[i-1]))continue;
+    // 直接回答时，完整的五字中文短句可以在第一个逗号开口。保留语气词和数字的拼接。
+    if(letters>=6||firstReply&&/^\s*\p{Script=Han}{5}$/u.test(text.slice(0,i)))return i+1;
   }
   return 0;
 }
@@ -87,13 +89,16 @@ function mandarinBoundary(text){
 // Keep the next sentence rendering while this one plays, but never replace
 // a speech packet on the wire before the phone has acknowledged it.
 export function liveJapanese(options){return liveConversation({...options,language:'ja'});}
-export function liveConversation({voice,signal,translate,language='ja',streaming=false,remember=false,reactions=false,faces,settleMs=720,waitMs=9500,captionGrace=225,duration}){
+export function liveConversation({voice,signal,translate,language='ja',streaming=false,remember=false,reactions=false,faces,settleMs=720,waitMs=9500,captionGrace=225,captionModel='auto',duration,timing=false}){
   const maxSegments=sessionBudget(250,duration);
   if(!['ja','zh'].includes(language))throw new Error('unsupported language');
   const chinese=language==='zh';
+  // 使用同一进程的单调时钟，只把本片段的耗时发给已开启计时的接听页。
+  const measure=timing===true;
+  let firstPart;
   const expressiveChinese=chinese&&isBreeze(voice.model)&&voice.dynamicTone===true;
   const delivery=reactions&&(expressiveChinese||!chinese&&voice.model==='irodori')?phraseDelivery():null;
-  const captions=chinese?null:createCaptionContext();
+  const captions=chinese||captionModel==='off'?null:createCaptionContext();
   let captionTurn,observer,assessed=false;
   const feed=voiceFeed(waitMs),seen=new Set(),history=[],queue=[],gate=speechGate(language);
   // Track fragment boundaries alongside the pending text. Local TTS can be
@@ -115,7 +120,7 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
     clearTimeout(timer);clearTimeout(playTimeout);playTimeout=null;
     delivery?.clear();
     captionTurn=undefined;
-    epoch.abort();pending='';spans.length=queue.length=0;shown=null;continuation=null;
+    epoch.abort();pending='';firstPart=undefined;spans.length=queue.length=0;shown=null;continuation=null;
   }
   function stop(){
     if(ended)return;
@@ -173,6 +178,7 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
     }
     lastOutput=Math.max(lastOutput,e.end_ms);
     const part=e.delta.replace(/[\r\n\t]+/g,' ');
+    if(measure&&!pending&&part.trim())firstPart=performance.now();
     pending+=part;
     if(reactions)spans.push({size:part.length,id:typeof e.event_id==='string'&&e.event_id.length<=160?e.event_id:''});
     clearTimeout(timer);
@@ -182,7 +188,7 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
       const punctuation=finalMark.exec(pending);
       let n=0;
       if(punctuation)n=punctuation.index+1;
-      else if(chinese)n=mandarinBoundary(pending);
+      else if(chinese)n=mandarinBoundary(pending,!!request&&!queue.length);
       else if(pending.length>=22){
         const cut=pending.lastIndexOf('、');
         if(cut>=13)n=cut+1;
@@ -192,7 +198,11 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
       flush(n);
     }
     if(pending.trim())timer=setTimeout(flush,splitWord()?settleMs*2:settleMs);
-    else{pending='';spans.length=0;}
+    else{pending='';firstPart=undefined;spans.length=0;}
+  }
+  // 订阅端明确标记本次输出已结束时，未带句号的末句也可以开始配音。
+  function finishOutput(){
+    if(!ended&&!chinese&&pending.trim())flush();
   }
   // Live sometimes sends "。宝" or "。この" and pauses briefly before
   // "物" or "まま". Protect the fragment, never delay a finished sentence.
@@ -204,6 +214,9 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
     clearTimeout(timer);
     const segment=pending.slice(0,n),raw=segment.trim();
     pending=pending.slice(n);
+    const queuedAt=measure?performance.now():0;
+    const collectMs=measure?Math.round(queuedAt-(firstPart??queuedAt)):0;
+    if(measure)firstPart=pending.trim()?queuedAt:undefined;
     const cues=[],words=delivery?new Set():null;
     for(let left=n;left>0&&spans.length;){
       const s=spans[0],used=Math.min(left,s.size);
@@ -230,6 +243,7 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
     if(user)continuation=remember?{pair:null}:null;
     if(captions&&(user||!captionTurn))captionTurn=captions.begin(user);
     const job={id:randomUUID(),user,raw,cues:cues.slice(-24),turn:continuation,captionTurn,end:latestInput,signal:epoch.signal};
+    if(measure){job.queuedAt=queuedAt;job.liveTiming={collectMs};}
     if(words)job.toneIds=job.cues.filter(id=>words.has(id));
     if(faces){
       // The same utterance can span several short TTS clips. Charge only
@@ -248,6 +262,7 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
   }
   function header(job){
     return {id:job.id,end:job.end,zh:job.zh||job.line,
+      ...(job.liveTiming?{liveTiming:job.liveTiming}:{}),
       ...(job.toneCue?{tone:job.tone,toneCue:job.toneCue}:{}),
       ...(job.aux===false?{aux:false}:{}),
       ...(job.cues.length?{cues:job.cues}:{})};
@@ -260,28 +275,36 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
     return job.tone??(expressiveChinese?mandarinTone(job.line):tone(job.line));
   }
   async function render(job){
-    const {raw,signal}=job;
+    const {raw,signal,liveTiming:stats}=job;
+    const renderAt=stats?performance.now():0;
+    if(stats)stats.queueMs=Math.round(renderAt-job.queuedAt);
     if(chinese){
-      // The spoken line is already its own caption. Never request a translation
-      // or use the native Live audio as a second speaker.
+      // 中文原文直接作为字幕，不需要等待翻译。
       job.zh=job.line=mandarinLine(raw);
       const style=deliveryTone(job);
+      if(stats){stats.translateMs=0;stats.captionMs=0;}
+      const speakAt=stats?performance.now():0;
       if(streaming){
         // Skipping one clip must not cancel the rest of this epoch.
         job.cancel=new AbortController();
         const active=AbortSignal.any([signal,job.cancel.signal]);
         return streamPcm(voice,job.line,style,active,header(job),clip=>{
+          // 首包发布前记下耗时，后续块和结束通知沿用同一份计时。
+          if(stats&&clip.chunks.length)stats.ttsMs??=Math.round(performance.now()-speakAt);
           job.clip=clip;
           if(job.sent)feed.publish(clip);
           else if(queue[0]===job)pump();
         });
       }
       const clip=await voice.speak(job.line,style,signal);
-      if(!signal.aborted)job.clip=clip;
+      if(signal.aborted)return;
+      if(stats)stats.ttsMs=Math.round(performance.now()-speakAt);
+      job.clip=clip;
       return;
     }
-    const needJapanese=!kana.test(raw);
-    const translated=(async()=>{
+    // 关闭翻译后直接使用已通过检查的原文，纯汉字等没有假名的句子也照常播出。
+    const needJapanese=!!captions&&!kana.test(raw);
+    const translated=captions&&(async()=>{
       if(signal.aborted)return;
       // One clip can be rendering ahead of playback. Include the preceding
       // clause in this reply only, without committing an unheard clip.
@@ -303,10 +326,16 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
     const line=needJapanese?job.line:raw;
     if(!line){job.failed??='translation';return;}
     job.line=line;
+    const speakAt=stats?performance.now():0;
+    if(stats)stats.translateMs=needJapanese?Math.round(speakAt-renderAt):0;
     const clip=await voice.speak(line,deliveryTone(job),signal);
     if(signal.aborted)return;
+    const readyAt=stats?performance.now():0;
+    if(stats)stats.ttsMs=Math.round(readyAt-speakAt);
     // A slow subtitle should never hold up the voice indefinitely.
-    if(!job.zh&&captionGrace>0)await Promise.race([translated,wait(captionGrace)]);
+    const waitForCaption=translated&&!job.zh&&captionGrace>0;
+    if(waitForCaption)await Promise.race([translated,wait(captionGrace)]);
+    if(stats)stats.captionMs=waitForCaption?Math.round(performance.now()-readyAt):0;
     if(!signal.aborted)job.clip=clip;
   }
   function pump(){
@@ -378,6 +407,7 @@ export function liveConversation({voice,signal,translate,language='ja',streaming
     return history.filter(paired).map(p=>({...p}));
   }
   return {kind:chinese?'live-zh':'live-ja',start,listen,output,control,poll:feed.poll,stop,resume,
+    finishOutput,
     ...(delivery?{decision:delivery.decision}:{}),
     // Subscription vision must follow playback, not text queued for TTS.
     observeSpeech(listener){observer=listener;},

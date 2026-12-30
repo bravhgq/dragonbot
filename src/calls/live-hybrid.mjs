@@ -5,7 +5,6 @@ import {sessionBudget,topicPolicy} from './call-options.mjs';
 import {maxPcm} from './local-asr.mjs';
 import {networkFailure} from '../subscription/network.mjs';
 import {measureVoiceRequests} from '../chat/provider.mjs';
-import {setTimeout as wait} from 'node:timers/promises';
 const {subtle}=webcrypto;
 const enc=new TextEncoder();
 const curve={name:'ECDH',namedCurve:'P-256'};
@@ -15,6 +14,15 @@ const faceTone=tone=>['quiet','warm','tease','bright','soft'].includes(tone)?{to
 const validText=(s,max)=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&
   !/[\x00-\x1f<>\[\]\\]|https?:|trycloudflare\.com|data:(?:audio|image)/i.test(s)&&!sensitive(s);
 const validTurn=t=>validText(t?.user,1300)&&validText(t?.assistant,1050)&&restorable(t,'call');
+
+// 本地转写给出整句。保留「你怎么看」「看电影」等普通聊天的语音快路径。
+function asksView(question){
+  const text=question.replace(/[\s，。！？、,.?!]/gu,'');
+  return /屏幕|镜头|画面|摄像头|视频里|照片里|共享窗口|读屏|拍到|[左右][上下]角/u.test(text)||
+    /看(?:见|到|清|得[见到清]|不[见到清])|能看吗|看一下|看一看|帮我看看|你看这|看看?我|给你看|猜猜这/u.test(text)||
+    /手[里上]|[拿举穿戴]着|我(?:在[干做](?:啥|什么)|穿的|戴的)|[这那](?:个?是(?:什么|啥|谁|几)|个叫|上面|里面|边有|个呢|个怎么样|个好看|个字)/u.test(text)||
+    /(?:写|显示)的?(?:是)?(?:什么|啥)|(?:什么|哪种)颜色|几[个根]手指|比的?是?几|見え|映っ|見て|camera|onscreen|canyousee|lookatthis|holding/iu.test(text);
+}
 
 // Only send the failing step and a fixed category to the browser. A local
 // speaker deadline must never be interpreted as a failed network request.
@@ -139,10 +147,62 @@ export function mandarinLine(text){
     .replace(/(\p{Script=Han})[ \u3000]+(?=\p{Script=Han})/gu,'$1');
 }
 
+// 每轮只预合成一次。草稿完全留在本机，最终文本和语气通过校验后才允许发布。
+function prepareMandarin(voice,signal){
+  let draft,closed=false;
+  function onVoiceDraft({out,tone,done}={}){
+    if(closed||draft||signal.aborted||!faceTone(tone).tone||!validText(out,110))return;
+    const line=mandarinLine(out);
+    const head=done?line:line.match(/^.{4,}?[。！？]|^.{8,}?[，；]/u)?.[0];
+    if(!head||!/\p{Script=Han}/u.test(head))return;
+    const stop=new AbortController(),cancel=AbortSignal.any([signal,stop.signal]);
+    const clip={type:'pcm',chunks:[]};
+    const item=draft={head,tone,stop,clip,done};
+    let bytes=0;
+    // 两段共用同一个 PCM 游标，合计仍须符合客户端的 24 秒和 300 块上限。
+    item.push=chunk=>{
+      if(cancel.aborted)return;
+      bytes+=Buffer.byteLength(chunk,'base64');
+      if(bytes>=24*24000*2||clip.chunks.length>=300)throw Error('speech limit');
+      clip.chunks.push(chunk);
+      item.publish?.(clip);
+    };
+    item.ready=(async()=>voice.stream(head,tone,cancel,item.push))().catch(error=>{item.error=error;});
+  }
+  function take(line,tone){
+    closed=true;
+    if(!draft)return;
+    const {head,clip,stop}=draft;
+    const rest=line.slice(head.length).trim();
+    if(draft.error||tone!==draft.tone||!line.startsWith(head)||draft.done&&rest||
+       rest&&(!validText(rest,110)||!/[\p{L}\p{N}]/u.test(rest))){
+      stop.abort();return;
+    }
+    return async(header,update)=>{
+      clip.header=header;
+      draft.publish=update;
+      if(clip.chunks.length)update(clip);
+      const first=await draft.ready;
+      if(signal.aborted)return;
+      if(!first){
+        if(clip.chunks.length)throw draft.error;
+        return streamPcm(voice,line,tone,signal,header,update);
+      }
+      const tail=rest?await voice.stream(rest,tone,signal,draft.push):null;
+      if(signal.aborted)return;
+      clip.duration=first.duration+(tail?.duration??0);
+      update(clip);
+    };
+  }
+  return {onVoiceDraft,take};
+}
+
 export function conversation({voice,delegate,signal,language='ja',streaming=false,remember=false,fullContext=false,settleMs=620,frameMs=2400,waitMs=9500,now=Date.now,
-  duration,topics=topicPolicy({},duration),topicContext,sight,faces,resetThread}){
+  duration,topics=topicPolicy({},duration),topicContext,sight,faces,resetThread,captionModel}){
   if(!['ja','zh'].includes(language))throw new Error('unsupported language');
   const chinese=language==='zh';
+  // 仅切换发往接听页的字幕。同次生成的中文仍用于校验、上下文和可选的通话记忆。
+  const caption=(line,zh)=>!chinese&&captionModel==='off'?line:zh;
   const history=[],seen=new Set(),feed=voiceFeed(waitMs),gate=speechGate(language);
   // Keep the cacheable transcript separate from the pairs eligible for
   // post-call memory. A played aside has no caller turn of its own.
@@ -197,7 +257,7 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
       if(ended||revision!==rev||fragments.length)return;
       const zh=chinese?'喂，听得见吗？我在呢。':'喂？……呵呵，等你呢。';
       staged={id:id(),greeting:true,line:chinese?zh:'もしもし。……ふふ、待ってたよ。'};
-      publish({type:'speak',id:staged.id,end:-1,zh,...audio,...(faces?{aux:false}:{})});
+      publish({type:'speak',id:staged.id,end:-1,zh:caption(staged.line,zh),...audio,...(faces?{aux:false}:{})});
     }).catch(error=>{if(!ended&&revision===rev)failTurn(speechIssue(error));});
   }
   function listen(e){
@@ -227,7 +287,11 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
     sight?.speech('user',e.delta);
     const recent=words();
     if(capture&&(!validText(recent,1300)||recent.startsWith('/')))clearFrame();
-    if(sight)publish({type:'listening',utterance,heard:recent.slice(-1300).toWellFormed(),delta:e.delta,end:latestEnd});
+    if(sight){
+      const refresh=camera&&!sight.recent&&validText(recent,1300)&&!recent.startsWith('/')&&asksView(recent);
+      publish({type:'listening',utterance,heard:recent.slice(-1300).toWellFormed(),delta:e.delta,end:latestEnd,
+        ...(refresh?{inspect:camera,frameMs}:{})});
+    }
     else if(feed.type!=='listening'&&!frameJob)publish({type:'listening',heard:recent.slice(-110),end:latestEnd});
     if(begun)plan();
   }
@@ -258,17 +322,15 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
     });
     return snap.promise;
   }
-  // Subscription vision already owns snapshot cadence, image encryption and
-  // source invalidation. A local answer only gets the description, never a
-  // second screenshot. Allow the browser to react to a newly confirmed phrase.
+  // 本地识别与订阅通话共用加密快照，切换来源或超时后不再使用旧描述。
   async function visual(job,asked){
     if(!camera)return {frame:null};
     if(!sight)return {frame:await requestFrame()};
     const version=camera;
-    if(asked)await wait(380,undefined,{signal:job.signal});
-    for(let i=0;i<48&&sight.pending&&camera===version;i++)await wait(100,undefined,{signal:job.signal});
+    const scene=(asked||sight.pending)&&sight.freshScene?await sight.freshScene(job.signal,frameMs):
+      sight.pending?'':sight.latest??sight.scene;
     if(camera!==version||!sight.visible||sight.version!==version)return {};
-    return {subscriptionView:sight.pending?'':sight.scene};
+    return {subscriptionView:scene||(asked?'当前画面暂未看清。':'')};
   }
   function shift(){
     clearFrame();
@@ -326,7 +388,7 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
       const sound=await voice.speak(line.trim(),result.tone,job.signal);
       if(!alive())return;
       staged={id:clip,line:line.trim(),topic:slot.id,zh,started:false};
-      publish({type:'speak',id:staged.id,topic:slot.id,end:latestEnd,zh,...sound,...faceTone(result.tone)});
+      publish({type:'speak',id:staged.id,topic:slot.id,end:latestEnd,zh:caption(staged.line,zh),...sound,...faceTone(result.tone)});
     })().catch(()=>{}).finally(()=>{
       // Poor visibility, a deliberate pass and a failed optional lookup are
       // all silence. Never show them as an error in the middle of a call.
@@ -348,13 +410,15 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
       const stats=measure?{seq:measure.seq,asrMs:measure.asrMs}:null;
       const safe=validText(question,1300)&&!question.startsWith('/');
       if(safe)faces?.decide('input',question,'',job.signal);
-      const waitView=stats&&safe&&camera?performance.now():null;
-      const view=safe&&camera?await visual(job,true):{frame:null};
+      const needsView=safe&&camera&&(!sight||asksView(question));
+      const waitView=stats&&needsView?performance.now():null;
+      const view=needsView?await visual(job,true):{frame:null};
       if(!alive())return;
       if(waitView!==null)stats.viewMs=performance.now()-waitView;
       publish({type:stage});
+      const draft=sight&&chinese&&streaming?prepareMandarin(voice,job.signal):null;
       const answer=()=>delegate({question,...turnContext(),hybrid:true,language,signal:job.signal,...view,screen:!!(view.frame||view.subscriptionView)&&screen,
-        ...(!timeline&&unanswered?{opener:unanswered}:{}),alive});
+        ...(!timeline&&unanswered?{opener:unanswered}:{}),...(draft?{onVoiceDraft:draft.onVoiceDraft}:{}),alive});
       const result=safe?await (stats?measureVoiceRequests(stats,answer):answer()):
         {ja:'その話は、ここだけの秘密にしておこう。',out:'这件事，就当作我们之间的秘密吧。',tone:'soft'};
       if(!alive())return;
@@ -362,12 +426,14 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
       if(!validText(line,110)||!(chinese?/[\p{L}\p{N}]/u:/[ぁ-んァ-ヿ]/u).test(line)||
          !validText(result?.out,240)){failTurn('reply-format');return;}
       const spoken=chinese?mandarinLine(line):line.trim();
+      const prepared=draft?.take(spoken,result.tone);
       const clip=id();
       faces?.decide('output',spoken,clip,job.signal);
-      stage='voice';publish({type:'rendering'});
+      stage='voice';
+      if(!prepared)publish({type:'rendering'});
       const zh=chinese?spoken:result.out.trim();
       const reply={id:clip,line:spoken,pair:safe?{user:question,assistant:zh}:null,started:false};
-      const header={id:clip,end:latestEnd,zh,...faceTone(result.tone)};
+      const header={id:clip,end:latestEnd,zh:caption(spoken,zh),...faceTone(result.tone)};
       // Carry measurements on the authenticated audio header. Intermediate
       // status updates can be coalesced by long polling. Never send clock origins.
       const synthesis=stats?performance.now():0;
@@ -377,14 +443,16 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
         header.timing={...stats,ttsMs:first-synthesis,hostMs:first-measure.at};
       }
       if(streaming){
-        await streamPcm(voice,spoken,result.tone,job.signal,header,pcm=>{
+        const update=pcm=>{
           if(!alive())return;
           markAudio();
           staged=reply;
           reply.pcm=pcm;
           publish(pcm);
           if(pcm.duration)timer=setTimeout(()=>control({action:'skipped',id:clip}),pcm.duration+18000);
-        });
+        };
+        if(prepared)await prepared(header,update);
+        else await streamPcm(voice,spoken,result.tone,job.signal,header,update);
       }else{
         const sound=await voice.speak(spoken,result.tone,job.signal);
         if(!alive())return;

@@ -216,7 +216,7 @@ test('the custom schema downgrade stays on that service and a rejected DeepSeek 
 test('actual chat, frame, caption and speech builders honor each row, even with a previously pinned OpenAI caption',async t=>{
   const p=installCompanion({...fixture('api','custom','deepseek'),id:'f'.repeat(32),personality:'虚构伙伴',name:'小满'});
   configureProvider(credentials.custom,undefined,credentials.deepseek);
-  assert.deepEqual(captionMenu(p).map(x=>x.id),['auto']);
+  assert.deepEqual(captionMenu(p).map(x=>x.id),['auto','off']);
   const jobs=[],calls=[];
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     const payload=JSON.parse(options.body);
@@ -242,6 +242,8 @@ test('actual chat, frame, caption and speech builders honor each row, even with 
   const [scene,chat,caption]=await Promise.all([frame(),answer(credentials.api,[],'你好'),liveCaption(credentials.api,'オレンジ色。',{captionModel:'gpt-6-luna'})]);
   const phone=await forCall(()=>answer(credentials.api,[],'什么颜色？',{hybrid:true,language:'ja',screen:true,subscriptionView:scene}))();
   assert.equal(phone.ja,'オレンジ色だよ。');assert.equal(chat.out,caption.out);
+  assert.match(JSON.stringify(calls[0][0]),/中文、日语或中日混合/);
+  assert.doesNotMatch(JSON.stringify(calls[0][0]),/用户讲中文/);
   assert.deepEqual(jobs.sort(),['astra_phone_reply','chat_reply','describe_frame','live_caption']);
   assert.match(calls[0][1].content,/右侧有一张橙色卡片/);
   const lines=Array.from({length:40},(_,i)=>({role:i%2?'assistant':'user',content:'第'+i+'句'}));

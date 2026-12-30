@@ -15,7 +15,11 @@ const subjects=[
   ['scifi','科幻与奇妙设定',/科幻|小说|赛博|星际|电影|三体/,'科幻小说或电影中一个令人意外的设定来源，作者或制作团队访谈原文'],
   ['game','游戏里的怪机制',/游戏|玩家|steam|mod|手游|独游|王国风云/i,'最近一款游戏中引发趣事的机制或开发者彩蛋，官方更新或开发日志原文'],
   ['art','动画和画面背后的技术',/动画|画画|图像|视频|comfyui|渲染|建模/i,'最近一项有趣的动画、实时渲染或生成视频制作技巧，作者公开演示'],
-  ['odd','奇奇怪怪的冷知识',/冷知识|生物|动物|自然|有趣|离谱|奇怪/,'一个有具体证据且反直觉的动物行为或自然现象，博物馆或大学科普原文']
+  ['odd','奇奇怪怪的冷知识',/冷知识|生物|动物|自然|有趣|离谱|奇怪/,'一个有具体证据且反直觉的动物行为或自然现象，博物馆或大学科普原文'],
+  ['sound','声音和语音技术',/音效|语音|配音|识别|音色|音频|\b(?:asr|tts)\b/i,'语音合成 情感表达 最新研究 可试听样例 项目主页'],
+  ['robot','机器人实机演示',/机器人|仿生|人形|机械臂|四足|机器狗|具身/,'机器人 灵巧操作 最新实机演示 研究团队项目主页'],
+  ['anime','动画幕后访谈',/动画|动漫|番剧|声优|二次元|作画|分镜/,'动画制作 分镜设计 幕后故事 导演或原画师访谈'],
+  ['tools','独立开发的小工具',/小工具|效率|插件|开源|桌面应用|自动化/,'开源 创意桌面小工具 新功能 演示 作者项目主页']
 ].map(([id,label,match,query])=>({id,label,match,query}));
 
 export function browseTopics(data,turns,ms){
@@ -37,7 +41,7 @@ export function browseQuery(id,choices){
 }
 export function reserveLookup(data,id){
   data.browsed=(data.browsed??0)+1;
-  data.browseHistory=[...(data.browseHistory??[]),id].slice(-5);
+  data.browseHistory=[...(data.browseHistory??[]),id].slice(-6);
 }
 export function shareKey(result,data,turns){
   if(!result?.verified||result.links?.length!==1||result.passages?.length!==1)return '';
@@ -45,7 +49,7 @@ export function shareKey(result,data,turns){
   if(!url||url.length>180||url!==result.links[0].url)return '';
   const site=new URL(url);
   const end=site.pathname.split('/').filter(Boolean).at(-1)??'';
-  if(!end&&!site.search||/^(?:search|results?|news|latest|home|updates|index(?:\.html?)?|[^/]+-news)$/i.test(end)&&!site.search)return '';
+  if(/^(?:search|results?)$/i.test(end)||!site.search&&(!end||/^(?:news|latest|home|updates|index(?:\.html?)?|[^/]+-news)$/i.test(end)))return '';
   const page=url.split('#')[0];
   if(data.previous?.includes(page)||turns.slice(-12).some(t=>t.assistant.includes(page)))return '';
   const key=createHash('sha256').update(page).digest('hex');

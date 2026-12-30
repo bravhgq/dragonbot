@@ -8,7 +8,7 @@ import {connectLive} from './live-model.mjs';
 import {connectSubscription,subscriptionSight} from '../subscription/voice.mjs';
 import {createPhoneSession} from '../subscription/text.mjs';
 import {networkFailure} from '../subscription/network.mjs';
-import {asrAvailable,startAsr,localSession,maxPcm} from './local-asr.mjs';
+import {asrAvailable,startAsr,localSession,maxPcm,qwenAsr,senseAsr} from './local-asr.mjs';
 import {loadAvatar} from './avatar.mjs';
 import {createAuxReactions} from './aux-reaction.mjs';
 import {reactionFeed} from './reply-cues.mjs';
@@ -30,6 +30,9 @@ const secret=()=>randomBytes(24).toString('hex');
 const valid=s=>typeof s==='string'&&/^[a-f0-9]{48}$/.test(s);
 const equal=(a,b)=>valid(a)&&valid(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const minutes=60000;
+// 部分 Windows 环境从 1024 开始分配临时端口，可能命中浏览器拒绝访问的端口。
+// 仅对系统自动分配的端口重选。参见 https://fetch.spec.whatwg.org/#port-blocking
+const blockedDynamicPorts=new Set([1719,1720,1723,2049,3659,4045,4190,5060,5061,6000,6566,6665,6666,6667,6668,6669,6679,6697,10080]);
 export const invitationMs=defaultInviteMs,callMs=defaultDuration;
 // A stable browser origin lets desktop calls reuse site permissions.
 // Each call still owns its own short-lived listener and one-time ticket.
@@ -130,8 +133,8 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
   localAsr=false,localService='',recognizer=startAsr,canRecognize=model=>asrAvailable(undefined,model),describe,judge,
   companionName,provider=subscription?connectSubscription:connectLive,expose=tunnel,verify=verifyOrigin,phoneRoute=()=>null,now=Date.now,artwork=loadArtwork,avatar=loadAvatar,desktopPort=desktopCallPort,
   available=canSpeak,speech=openSpeech,residentSpeech,breezeStreaming=voicePaths.breezeStreaming,voiceStreaming=()=>true,
-  converterAvailable=canConvert,converter=openConverter,makeConversation=conversation,prewarm=false,
-  inviteLifetime,maxDuration,callTuning=()=>defaults,conversionSettings=()=>undefined,previewVoice=()=>undefined,heartbeat=38000}){
+  converterAvailable=canConvert,converter=openConverter,makeConversation=conversation,prewarm=false,standby,
+  inviteLifetime,maxDuration,callTuning=()=>defaults,autoPause,conversionSettings=()=>undefined,previewVoice=()=>undefined,heartbeat=38000}){
   const relay=subscription||localAsr;
   const canReact=avatar=>relay&&typeof judge==='function'&&!!avatar&&avatar.settings?.intensity!==0;
   if(localAsr&&!subscription&&(!['api','deepseek','custom'].includes(localService)||typeof describe!=='function'))
@@ -155,7 +158,8 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       ...(relay?{sightTiming:sightPolicy(prefs)}:{}),
       rvc:rvc?{...rvc}:rvc,
       captionModel:option('captionModel'),callTiming:option('callTiming'),
-      ...(localAsr?{asrModel:option('asrModel'),senseLanguage:option('senseLanguage'),asrPauseMs:option('asrPauseMs')}:{}),
+      ...(localAsr?{asrModel:option('asrModel'),senseLanguage:option('senseLanguage'),asrPauseMs:option('asrPauseMs'),
+        autoPause:autoPause?.()??(prefs===defaults||!acceptsCallOption('asrPauseMs',prefs.asrPauseMs))}:{}),
       defaultSound:relay&&prefs.callSound==='vc'?'native':option('callSound'),
       voices:{zh:prefs.ttsZh??defaults.ttsZh,ja:prefs.ttsJa??defaults.ttsJa}};
   }
@@ -217,7 +221,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
     c.listener=null;
     c.transport?.stop();
     if(c.page&&!c.page.destroyed)c.page.end('{}');
-    if(c.server){
+    if(c.server&&!c.sharedServer){
       c.server.close();
       c.server.closeAllConnections();
     }
@@ -252,12 +256,17 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       }).catch(error=>{if(active(c)&&c.voice===worker)c.warmFailed=speechIssue(error);});
     }catch(error){c.warmFailed=speechIssue(error);}
   }
-  function warmListener(c){
-    // Once a real page has selected a TTS voice, overlap CPU startup with
-    // GPU warm-up. Never open a microphone or start a subscription turn here.
-    if(!c.listener){
-      if(!canRecognize(c.asrModel))throw Error('asr unavailable');
-      const listener=c.listener=recognizer({signal:c.abort.signal,model:c.asrModel,senseLanguage:c.senseLanguage});
+  // 邀请固定识别偏好，实际配音由接听页选择。自动模式不允许同一语言静默改用另一模型。
+  const decoder=(c,language)=>c.asrModel==='auto'?(language==='ja'?qwenAsr:senseAsr):c.asrModel;
+  const offered=(c,language)=>supports(c,language)&&(c.asrModel!=='auto'||canRecognize(decoder(c,language)));
+  function warmListener(c,language){
+    const model=decoder(c,language);
+    if(!c.listener||c.listenerModel!==model){
+      if(!canRecognize(model))throw Error('asr unavailable');
+      // 接听前改选配音时只保留一个识别进程。旧进程稍后报错也不能影响新选择。
+      c.listener?.close();c.listener=null;c.listenFailed=false;
+      c.listenerModel=model;
+      const listener=c.listener=recognizer({signal:c.abort.signal,model,senseLanguage:c.senseLanguage});
       listener.ready.catch(()=>{if(active(c)&&c.listener===listener)c.listenFailed=true;});
     }
     if(c.listenFailed||c.listener.closed)throw Error('asr unavailable');
@@ -310,11 +319,11 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
     return end(res,200,{ready:true,pub:c.box.publicKey,...conversionInfo(c.nativeVoice)});
   }
   function suggest(c,language){
-    if(localAsr&&(!['ja','zh'].includes(language)||!supports(c,language))){
-      language=supports(c,'zh')?'zh':'ja';
+    if(localAsr&&(!['ja','zh'].includes(language)||!offered(c,language))){
+      language=offered(c,'zh')?'zh':'ja';
     }
     c.preferred=language;
-    if(prewarm&&language&&language!=='native'&&supports(c,language))prepare(c,language);
+    if(prewarm&&language&&language!=='native'&&offered(c,language))prepare(c,language);
   }
   async function serve(c,req,res){
     if(!active(c)||!c.origin||req.headers.host!==c.host||
@@ -410,17 +419,19 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
     // launch or repeated check must never turn an ordinary page into a dial.
     if(path==='/api/check'){
       const wake=c.wake&&now()<c.wakeUntil;
+      const hybrid=offered(c,'ja'),chinese=offered(c,'zh');
+      const asrReady=localAsr&&(c.asrModel==='auto'?hybrid||chinese:canRecognize(c.asrModel));
       c.wakeUntil=0;
       return end(res,200,{...(companionName?{companionName}:{}),remaining:c.deadline-now(),duration:c.duration,topics:c.topics,video:c.video,...(c.desktop?{desktop:true}:{}),
         ...(wake?{wake:true}:{}),...(c.callTiming?{callTiming:true}:{}),
         ...(subscription?{subscription:true}:{}),...(relay?{sightTiming:c.sightTiming}:{}),
         ...(localAsr?{localAsr:true,localService:subscription?'subscription':localService,
-          asrReady:canRecognize(c.asrModel),asrPauseMs:c.asrPauseMs}:{}),
+          asrReady,asrPauseMs:c.asrPauseMs,...(c.autoPause?{autoPause:true}:{})}:{}),
         ...(c.avatar?{avatar:{decisions:!relay&&c.avatar.decisions===true,...(canReact(c.avatar)?{replyCues:true}:{}),...(c.avatar.settings?{
           kind:c.avatar.kind??'langcore',custom:c.avatar.custom===true,...(c.avatar.id==='whale'?{id:'whale'}:{}),
           settings:renderProfile(c.avatar.settings),specials:enabledSpecials(c.avatar.settings)}: {})}}:{}),
         autoRecord:c.wake?'off':suggestedRecording(),autoCamera:settings(c).autoCamera,
-        hybrid:supports(c,'ja'),chinese:supports(c,'zh'),...(supports(c,'vc')?conversionInfo(previewVoice()):{}),
+        hybrid,chinese,...(supports(c,'vc')?conversionInfo(previewVoice()):{}),
         preferred:c.preferred,revision:c.warmRevision});
     }
     if(path==='/api/warm'){
@@ -432,7 +443,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
         return end(res,409,{code:'stale'});
       if(language!=='native'&&!supports(c,language))return end(res,503,{code:'voice'});
       if(localAsr){
-        try{warmListener(c);}catch{return end(res,503,{code:'asr'});}
+        try{warmListener(c,language);}catch{return end(res,503,{code:'asr'});}
       }
       c.warmRevision=revision;
       prepare(c,language);
@@ -450,7 +461,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
     if(!valid(data.control)||equal(data.token,data.control))return end(res,400);
     if(localAsr){
       if(data.localAsr!==true||data.sdp!==undefined||data.conversion||!['zh','ja'].includes(data.mode))return end(res,400);
-      if(!canRecognize(c.asrModel))return end(res,503,{code:'asr'});
+      if(!canRecognize(decoder(c,data.mode)))return end(res,503,{code:'asr'});
     }else if(data.localAsr||!validOffer(data.sdp))return end(res,400);
 
     const converted=data.mode==='native'&&data.conversion===true;
@@ -482,7 +493,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       c.nativeVoice=context.nativeVoice;
       // The accepted invitation owns its translator, even when RVC is enabled
       // later. A browser or a preference change cannot replace it mid-call.
-      const translateCaption=translate&&((text,opts)=>translate(text,{...opts,captionModel:c.captionModel}));
+      const translateCaption=c.captionModel==='off'?undefined:translate&&((text,opts)=>translate(text,{...opts,captionModel:c.captionModel}));
       // Keep the transcript on the call, not the replaceable RVC worker.
       // Native-only playback has no subtitle receiver and makes no requests.
       if(converted||(!language&&supports(c,'vc')))
@@ -500,10 +511,11 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
         if(converted){
           c.vcPub=data.pub;
           attachConverter(c);
-        }else c.hybrid=direct?liveConversation({language,streaming,voice:c.voice,signal:c.abort.signal,translate:translateCaption,remember,reactions,faces:c.faces,duration:c.duration}):
+        }else c.hybrid=direct?liveConversation({language,streaming,voice:c.voice,signal:c.abort.signal,translate:translateCaption,remember,reactions,faces:c.faces,duration:c.duration,
+          captionModel:c.captionModel,timing:data.callTiming===true,...(subscription&&language==='ja'?{captionGrace:0}:{})}):
           makeConversation({language,streaming,voice:c.voice,signal:c.abort.signal,remember,
             delegate:subscriptionPhone?args=>delegate({...args,subscriptionPhone}):delegate,
-            ...(localAsr?{sight,settleMs:40,faces:c.faces,fullContext:true,resetThread:subscriptionPhone?.reset}:{}),
+            ...(localAsr?{sight,settleMs:40,faces:c.faces,fullContext:true,captionModel:c.captionModel,resetThread:subscriptionPhone?.reset}:{}),
             duration:c.duration,topics:c.topics,topicContext:context});
       }
       const onClosed=({graceful,turns})=>{
@@ -512,7 +524,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       };
       if(localAsr){
         try{
-          const engine=warmListener(c);
+          const engine=warmListener(c,language);
           await engine.ready;
           if(!active(c))return;
           if(engine.closed)throw Error('asr unavailable');
@@ -615,15 +627,36 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
         c.files.set('/cubism-core.js',{type:'text/javascript; charset=utf-8',bytes:c.avatar.core});
         c.files.set('/cubism-framework.js',{type:'text/javascript; charset=utf-8',bytes:c.avatar.framework});
       }
-      const server=c.server=http.createServer({maxHeaderSize:8192,headersTimeout:8500,requestTimeout:12000,
-        keepAliveTimeout:3500},(req,res)=>{serve(c,req,res).catch(()=>end(res,400));});
-      server.maxConnections=32;
-      server.setTimeout(30000,s=>s.destroy());
-      server.listen(c.desktop?desktopPort:fixed?.port??0,'127.0.0.1');
-      await once(server,'listening');
-      server.on('error',()=>{if(active(c))stop('failed');});
       const signal=c.abort.signal;
-      if(signal.aborted){server.close();throw new Error('cancelled');}
+      const onExit=()=>{if(active(c)){if(c.fixed)c.phoneIssue='connector';stop('failed');}};
+      const launch={signal,duration:c.duration,inviteLifetime:c.waitMs,onExit};
+      const handle=(req,res)=>{serve(c,req,res).catch(()=>end(res,400));};
+      const warm=!c.desktop&&!fixed&&standby?await standby.take({...launch,handle}):null;
+      if(signal.aborted){warm?.transport.stop();throw new Error('cancelled');}
+      if(warm){
+        c.sharedServer=true;
+        c.transport=warm.transport;
+        // 每通电话使用独立页面路径，同域名重拨也会加载新页面。
+        c.landing='/call/'+randomBytes(8).toString('hex')+'/';
+      }
+      const server=c.server=warm?.server??http.createServer({maxHeaderSize:8192,headersTimeout:8500,requestTimeout:12000,
+        keepAliveTimeout:3500});
+      if(!warm){
+        server.on('request',handle);
+        server.maxConnections=32;
+        server.setTimeout(30000,s=>s.destroy());
+        const port=c.desktop?desktopPort:fixed?.port??0;
+        for(let attempt=0;;attempt++){
+          signal.throwIfAborted();
+          server.listen(port,'127.0.0.1');
+          await once(server,'listening',{signal});
+          if(port!==0||!blockedDynamicPorts.has(server.address().port))break;
+          if(attempt>=7)throw Error('no browser port');
+          await new Promise(resolve=>server.close(resolve));
+        }
+        server.on('error',()=>{if(active(c))stop('failed');});
+      }
+      if(signal.aborted){if(!warm)server.close();throw new Error('cancelled');}
       // Only the bound QQ owner or the local panel can request an invitation.
       // Overlap GPU startup with opening the page or tunnel. A mere GET never
       // starts an API session or extends the original invitation deadline.
@@ -632,15 +665,19 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       if(c.desktop){
         c.origin='http://127.0.0.1:'+port;
       }else{
-        c.transport=await expose({port,signal,duration:c.duration,inviteLifetime:c.waitMs,...(fixed?{fixed}:{}),onExit:()=>{
-          if(active(c)){if(c.fixed)c.phoneIssue='connector';stop('failed');}
-        }});
+        c.transport??=await expose({port,...launch,...(fixed?{fixed}:{})});
         if(!active(c)){c.transport.stop();throw new Error('cancelled');}
         if(fixed&&c.transport.origin!==fixed.origin)throw Error('origin');
         c.origin=c.transport.origin;
       }
       c.host=new URL(c.origin).host;
-      if(!c.desktop)await verify(c.origin,c.probe,c.proof,signal);
+      if(!c.desktop){
+        try{await verify(c.origin,c.probe,c.proof,signal);}
+        catch(e){
+          if(!signal.aborted)warm?.transport.invalidate();
+          throw e;
+        }
+      }
       if(expired(c))throw new Error('cancelled');
       c.deadline=now()+c.waitMs;
       if(c.wake)c.wakeUntil=now()+20000;

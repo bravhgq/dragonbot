@@ -306,6 +306,70 @@ test('on interruption, pending audio, translation, trailing fragments and invali
   assert.deepEqual(c.resume(),[]);
 });
 
+test('日语末句只在确认输出结束时提前配音，晚到的字幕不阻塞计时',async t=>{
+  const translated=Promise.withResolvers();
+  const {c,read,lines}=make(t,{timing:true,settleMs:30000,translate:()=>translated.promise});
+  c.start();hear(c,1,'第一句');spoken(c,2,'待って');spoken(c,3,'るよ');
+  assert.equal(lines.length,0);
+  c.finishOutput();c.finishOutput();
+  const a=await read();
+  assert.deepEqual(lines.map(s=>s.ja),['待ってるよ']);
+  assert.deepEqual(Object.keys(a.liveTiming).sort(),['captionMs','collectMs','queueMs','translateMs','ttsMs']);
+  assert.ok(Object.values(a.liveTiming).every(ms=>Number.isSafeInteger(ms)&&ms>=0));
+  assert.equal(a.liveTiming.translateMs,0);
+  assert.ok(c.control({action:'began',id:a.id}));
+  translated.resolve({out:'我等你哦'});
+  assert.deepEqual(await read('subtitle'),{type:'subtitle',id:a.id,zh:'我等你哦'});
+  c.control({action:'played',id:a.id});
+  spoken(c,5,'この');hear(c,6,'等等，我要补充一句。');c.finishOutput();
+  assert.equal(lines.length,1);
+});
+
+test('关闭翻译时，日语和纯汉字均直接配音并显示原文，不调用或等待翻译',async t=>{
+  const {c,read,lines,translations}=make(t,{captionModel:'off',timing:true,captionGrace:225});
+  c.start();hear(c,1,'请介绍一下。');
+  const replies=['こんにちは。','東京大学。','AI。'];
+  spoken(c,2,replies.join(''));
+  for(const text of replies){
+    const m=await read();
+    assert.equal(m.zh,text);
+    assert.equal(m.liveTiming.translateMs,0);
+    assert.equal(m.liveTiming.captionMs,0);
+    ack(c,m);
+  }
+  spoken(c,3,'https://example.com/。');
+  assert.deepEqual(lines.map(s=>s.ja),replies);
+  assert.deepEqual(translations,[]);
+  assert.deepEqual(c.resume(),[{user:'请介绍一下。',assistant:replies.join('')}]);
+});
+
+test('从仅原文切回翻译模型后，新会话恢复中文字幕和必要的日语转换',async t=>{
+  const original=make(t,{captionModel:'off'});
+  original.c.start();spoken(original.c,1,'東京大学。');
+  assert.equal((await original.read()).zh,'東京大学。');
+  original.ac.abort();
+  const {c,read,translations,lines}=make(t,{captionModel:'subscription:gpt-6-luna'});
+  c.start();spoken(c,1,'こんにちは。早上好。');
+  const first=await read();
+  assert.equal(first.zh,'译文 こんにちは。');ack(c,first);
+  const second=await read();
+  assert.equal(second.zh,'译文 早上好。');ack(c,second);
+  assert.deepEqual(lines.map(a=>a.ja),['こんにちは。','翻訳だよ。']);
+  assert.deepEqual(translations.map(a=>a.needJapanese),[false,true]);
+  assert.equal(original.translations.length,0);
+});
+
+test('日语配音关闭计时后不发送分段信息，必要的翻译仍会等待',async t=>{
+  const translated=Promise.withResolvers();
+  const {c,read,lines}=make(t,{translate:()=>translated.promise});
+  c.start();spoken(c,1,'早上好。');c.finishOutput();
+  await tick();assert.equal(lines.length,0);
+  translated.resolve({out:'早上好。',ja:'おはよう。'});
+  const a=await read();
+  assert.equal(lines[0].ja,'おはよう。');
+  assert.equal(Object.hasOwn(a,'liveTiming'),false);
+});
+
 test('a slow translation never replaces an unacknowledged sound packet or a newer subtitle',async t=>{
   const d=Promise.withResolvers(),late=Promise.withResolvers();
   const {c,read}=make(t,{translate:s=>s==='一つ。'?d.promise:late.promise});

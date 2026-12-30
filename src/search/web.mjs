@@ -7,24 +7,46 @@ export const maxWebCalls=2;
 const modes={auto:'按需',manual:'手动',off:'已关闭'};
 export const webMode=data=>Object.hasOwn(modes,data?.webMode)?data.webMode:'auto';
 export function searchEngine(data){return !officialChat(companion)||data?.searchEngine==='exa'?'exa':'openai';}
-export function engineName(data){return searchEngine(data)==='exa'?'Exa':'OpenAI';}
-export function engineSummary(data){
-  if(companion.chatSource==='subscription')return '当前使用 ChatGPT 订阅，联网搜索由 Exa 提供。发 /联网 关 可以关闭搜索。';
-  if(companion.protocol==='deepseek')return '当前使用 DeepSeek，联网搜索由 Exa 提供。发 /联网 关 可以关闭搜索。';
-  if(companion.protocol!=='openai')return '当前使用兼容接口，联网搜索由 Exa 提供。发 /联网 关 可以关闭搜索。';
-  return '搜索引擎 · '+engineName(data)+'，聊天仍用 OpenAI。'+
-    (searchEngine(data)==='exa'?'平时只回正文，想看链接就说「出处呢？」。免密钥搜索有共享限额。':'联网回答会附上原文链接。')+
-    '\n/搜索引擎 Exa · /搜索引擎 OpenAI';
+// 旧配置中的 exa 表示外部搜索通道。只有明确选择「仅 Exa」才跳过 DeepSeek。
+export function engineName(data,exa){
+  if(searchEngine(data)==='openai')return 'OpenAI';
+  return exa?.name==='DeepSeek'&&data?.exaOnly!==true?'DeepSeek':'Exa';
 }
-export function engineCommand(data,text){
-  const match=/^\/(?:搜索引擎|引擎)\s*(exa|openai|状态)?$/i.exec(text);
+function searchInfo(data,exa){
+  const engine=engineName(data,exa);
+  if(engine==='OpenAI')return '联网回答会附上原文链接。';
+  if(engine==='Exa')return '免密钥搜索有共享限额。';
+  const usage=exa.usage?.();
+  const count=usage?.unavailable?'本地计数暂不可用。':usage?'今天已用 '+usage.used+'/'+usage.limit+' 次。':'';
+  return count+'遇到限流、故障、无结果或达到每日上限时，自动改用 Exa。';
+}
+export function engineSummary(data,exa){
+  const name=engineName(data,exa);
+  const chat=companion.chatSource==='subscription'?'ChatGPT 订阅':companion.protocol==='deepseek'?'DeepSeek':
+    officialChat(companion)?'OpenAI':'兼容接口';
+  const commands=['Exa'];
+  if(exa?.name==='DeepSeek')commands.unshift('DeepSeek');
+  if(officialChat(companion))commands.push('OpenAI');
+  return '搜索引擎 · '+name+'，聊天仍用 '+chat+'。'+searchInfo(data,exa)+
+    (name==='OpenAI'?'':'想看链接就说「出处呢？」。')+
+    (commands.length>1?'\n'+commands.map(x=>'/搜索引擎 '+x).join(' · '):'\n发 /联网 关 可以关闭搜索。');
+}
+export function engineCommand(data,text,exa){
+  const match=/^\/(?:搜索引擎|引擎)\s*(exa|openai|deepseek|状态)?$/i.exec(text);
   if(!match)return null;
-  if(!officialChat(companion))return engineSummary(data);
-  if(match[1]&&match[1]!=='状态')data.searchEngine=match[1].toLowerCase();
-  return engineSummary(data);
+  const choice=match[1]?.toLowerCase();
+  if(choice==='deepseek'&&exa?.name!=='DeepSeek')return '还没有配置 DeepSeek 密钥。\n'+engineSummary(data,exa);
+  if(choice==='openai'&&officialChat(companion))data.searchEngine='openai';
+  if(choice==='exa'||choice==='deepseek'){
+    data.searchEngine='exa';
+    data.exaOnly=choice==='exa';
+  }
+  return engineSummary(data,exa);
 }
-export function webSummary(data,count){
-  return '联网搜索 · '+modes[webMode(data)]+'，本次连接已发起 '+count+' 次搜索请求。当前用 '+engineName(data)+'。';
+export function webSummary(data,count,exa){
+  const name=engineName(data,exa);
+  return '联网搜索 · '+modes[webMode(data)]+'，本次连接已发起 '+count+' 次搜索请求。当前'+
+    (name==='DeepSeek'?'优先用 DeepSeek。'+searchInfo(data,exa):'用 '+name+'。');
 }
 const disabled='联网已关闭。发 /联网 开 恢复按需搜索，或发 /联网 手动 只按指令搜索。';
 const usage='发 /搜索 加公开问题，想看原文就发 /出处。';
@@ -85,15 +107,15 @@ export function validateQuery(value){
   return s&&Array.from(s).length<=300&&!privateText(s)&&
     !/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/u.test(s)?s:'';
 }
-export function webPlan(data,text,hasImages,count=0){
-  const switcher=engineCommand(data,text);
+export function webPlan(data,text,hasImages,count=0,exa){
+  const switcher=engineCommand(data,text,exa);
   if(switcher!==null)return {local:switcher};
   const toggle=/^\/联网\s*(开|自动|手动|关|状态)?$/.exec(text);
   if(toggle){
     if(toggle[1]&&toggle[1]!=='状态')data.webMode=toggle[1]==='关'?'off':toggle[1]==='手动'?'manual':'auto';
-    return {local:webSummary(data,count)+'\n'+(webMode(data)==='off'?disabled:
+    return {local:webSummary(data,count,exa)+'\n'+(webMode(data)==='off'?disabled:
       (webMode(data)==='manual'?manualHint:'遇到新消息、版本变化和需要核实的事，我会自己去查。')+'\n'+usage)+
-      '\n/联网 开 · /联网 手动 · /联网 关\n'+(searchEngine(data)==='exa'?'每次检索用一次 Exa，读资料和聊天使用 OpenAI 额度。':'每轮最多 '+maxWebCalls+' 次工具调用，联网另计 API 用量。')};
+      '\n/联网 开 · /联网 手动 · /联网 关\n'+(searchEngine(data)==='exa'?'读资料和组织回答使用当前聊天模型的额度。':'每轮最多 '+maxWebCalls+' 次工具调用，联网另计 API 用量。')};
   }
   const mode=webMode(data);
   if(noWeb.test(text)||(noLinks.test(text)&&searchEngine(data)!=='exa'))return {reason:'optout'};

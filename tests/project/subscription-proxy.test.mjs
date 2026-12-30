@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeProxy,resolveProxy} from '../../src/subscription/proxy.mjs';
+import {defaultServices,normalizeProxy,resolveProxy} from '../../src/subscription/proxy.mjs';
 
 const manual=address=>({mode:'manual',address});
 const windows=settings=>({platform:'win32',readSystem:async()=>settings});
@@ -98,5 +98,42 @@ test('PAC, unsupported proxy types and failed reads have a separate, sanitized s
     const {source,env}=await resolveProxy(undefined,{},options);
     assert.equal(source,'direct');
     skips(env);
+  }
+});
+
+test('严格订阅代理缺失或禁用时阻止启动，其他服务仍遵循自己的选项',async()=>{
+  const strict={mode:'auto',strictSubscription:true},noSystem={platform:'linux'};
+  for(const value of ['true',null,1,{}])
+    assert.throws(()=>normalizeProxy({...strict,strictSubscription:value}),{message:'invalid proxy'});
+  for(const [proxy,env,system,source] of [
+    [strict,{},noSystem,'direct'],
+    [strict,{HTTPS_PROXY:'socks5://localhost:1080'},noSystem,'env'],
+    [strict,{HTTPS_PROXY:'http://private:secret@localhost:7890'},noSystem,'env'],
+    [strict,{},windows({AutoConfigURL:true}),'unsupported'],
+    [strict,{},windows({ProxyEnable:1,ProxyServer:'http=local:7890'}),'system'],
+    [{...strict,mode:'off'},{HTTPS_PROXY:'http://localhost:7890'},noSystem,'off'],
+    [{...strict,...manual('localhost:7890'),services:{...defaultServices,subscription:false}},{},noSystem,'off']
+  ])assert.deepEqual(await resolveProxy(proxy,env,system,'subscription'),{source,blocked:true});
+  const env={all_proxy:'http://localhost:7890',no_proxy:'*'};
+  assert.deepEqual(await resolveProxy(strict,env,noSystem,'api'),{source:'env',env:{ALL_PROXY:env.all_proxy,NO_PROXY:'*'}});
+  assert.deepEqual(await resolveProxy(strict,env,noSystem,'custom'),{source:'off',env:{NO_PROXY:'*'}});
+});
+
+test('严格订阅模式统一 HTTPS、WebSocket 与 HTTP 代理，保留回环，过滤一切远端绕行规则',async()=>{
+  const proxy={mode:'auto',strictSubscription:true};
+  const env=Object.freeze({no_proxy:'*,.chatgpt.com,.openai.com',PATH:'test'});
+  for(const [settings,vars,system,source] of [
+    [proxy,{http_proxy:'localhost:7890/'},undefined,'env'],
+    [proxy,{HTTPS_PROXY:'http://localhost:7890',ALL_PROXY:'http://localhost:9999'},undefined,'env'],
+    [proxy,{},windows({ProxyEnable:1,ProxyServer:'https=localhost:7890',ProxyOverride:'*;*.chatgpt.com'}),'system'],
+    [{...proxy,...manual('localhost:7890')},{HTTPS_PROXY:'http://localhost:9999'},undefined,'manual']
+  ]){
+    const result=await resolveProxy(settings,{...env,...vars},system,'subscription');
+    assert.equal(result.source,source);
+    assert.equal(result.strict,true);
+    assert.equal(result.env.PATH,'test');
+    for(const key of ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'])assert.equal(result.env[key],'http://localhost:7890');
+    skips(result.env);
+    assert.doesNotMatch(result.env.NO_PROXY,/\*|chatgpt|openai/);
   }
 });

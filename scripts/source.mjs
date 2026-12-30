@@ -8,7 +8,7 @@ import {projectRoot,silverDragon,blueWhale} from '../src/paths.mjs';
 // Repository metadata, never a valid manifest entry or installed file.
 export const ciWorkflow = '.github/workflows/test.yml';
 const allowedRoots = new Set([
-  '.gitattributes', '.gitignore', 'README.md', 'LICENSE', 'config.example.json',
+  '.gitattributes', '.gitignore', 'README.md', 'AGENTS.md', 'LICENSE', 'config.example.json',
   'package.json', 'package-lock.json', '安装环境.cmd', '启动 DragonBot.cmd', '更新 DragonBot.cmd'
 ]);
 const allowedFolders = new Set([
@@ -42,6 +42,8 @@ export function checkPath(path) {
 
 const suspicious = [
   [/\bsk-[A-Za-z0-9_-]{24,}|\b(?:gh[pousr]_|github_pat_)[\w-]{24,}/, '访问密钥'],
+  [/\b(?:(?:ngrok[_-]?)?auth[_-]?token|gh_token|github_token)["']?\s*[:=]\s*["']?[\w.~-]{24,}|\b(?:add-authtoken|ngrok authtoken|Bearer)\s+["']?[\w.~-]{24,}/i, '访问令牌'],
+  [/\b[a-zA-Z0-9]{27}_[a-zA-Z0-9]{20,32}\b/, '隧道令牌'],
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, '私钥'],
   [/\b(?:appSecret|SESSDATA|api[_-]?key|access[_-]?token|refresh[_-]?token)["']?\s*[:=]\s*["']?[\w%+-]{24,}/i, '登录凭据'],
   [/\b(?:bili_jct|DedeUserID__ckMd5)\s*=\s*[a-f0-9]{32}\b/i, '登录凭据'],

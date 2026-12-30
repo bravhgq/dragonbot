@@ -21,11 +21,36 @@ test('The Windows launcher stays portable across spaces and non-ASCII installati
   assert.match(ps, /\$uiClose\.Add_Click\(\{Hide-AstraPanel\}\)/);
   assert.match(ps, /打开 DragonBot/);
   assert.match(markup,/ShowInTaskbar="True"/);
+  assert.match(ps,/Initialize-DragonTaskbar \$instance[\s\S]+?XamlReader\]::Parse/);
+  assert.match(ps,/\$window\.Icon=.*\$iconPath/);
   assert.match(ps, /WorkingDirectory=Join-Path \$repo 'src'/);
   assert.match(ps, /Arguments='bridge\.mjs'/);
   assert.match(ps, /Join-Path \$repo 'docs\\使用说明\.md'/);
   assert.match(ps, /Join-Path \$localRoot 'prompts'/);
 });
+
+test('DragonBot 任务栏与 PowerShell 分组隔离，便携版使用自己的标识',
+  {skip:process.platform!=='win32'},()=>{
+    const script=String.raw`
+$ErrorActionPreference='Stop'
+$src=[IO.File]::ReadAllText((Resolve-Path -LiteralPath 'desktop/panel.ps1').Path)
+$start=$src.IndexOf('function Initialize-DragonTaskbar(')
+$end=$src.IndexOf('Initialize-DragonTaskbar $instance',$start)
+. ([scriptblock]::Create($src.Substring($start,$end-$start)))
+Add-Type -Namespace DragonTest -Name Shell -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("shell32.dll", ExactSpelling=true)]
+public static extern int GetCurrentProcessExplicitAppUserModelID([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] out string id);
+'@
+foreach($suffix in @('','_ABC123')){
+    Initialize-DragonTaskbar $suffix
+    $id=''
+    if([DragonTest.Shell]::GetCurrentProcessExplicitAppUserModelID([ref]$id) -ne 0 -or $id -cne ('Silverdragon003.DragonBot'+$suffix)){throw 'AppUserModelID'}
+}
+`;
+    const result=spawnSync('powershell.exe',['-NoLogo','-NoProfile','-STA','-NonInteractive','-EncodedCommand',
+      Buffer.from(script,'utf16le').toString('base64')],{cwd:projectRoot,windowsHide:true,encoding:'utf8',timeout:15000});
+    assert.equal(result.status,0,result.stderr||result.stdout);
+  });
 
 test('The hidden panel verifies preview files without Get-FileHash and refuses a changed SDK',
   {skip:process.platform!=='win32'},t=>{
@@ -500,10 +525,10 @@ $script:queuedPreferences=@{}
 $menu=@{captionModels=('${JSON.stringify(captionMenu({protocol:'openai',model:'gpt-6-luna'}))}'|ConvertFrom-Json);voices=@(@{id='iro';name='Iro';language='ja';sha256=('a'*64)})}
 Set-CallChoices $menu
 Flush-Ui
-if($uiCaptionModel.Items.Count -ne 3 -or $uiCaptionModel.SelectedItem.Tag -cne 'gpt-6-luna' -or
+if($uiCaptionModel.Items.Count -ne 4 -or $uiCaptionModel.SelectedItem.Tag -cne 'gpt-6-luna' -or
    $uiCaptionModel.SelectedItem.Content -cne 'API · GPT-6 Luna' -or $uiCaptionModelHint.Text -notmatch 'API'){throw 'missing default or hint'}
 if($script:ttsChoices.ttsJa.Count -ne 1 -or $script:ttsChoices.ttsZh.Count -or $script:worker.StandardInput.ToString()){throw 'mixed voice choices or spontaneous change'}
-$uiCaptionModel.SelectedIndex=1
+$uiCaptionModel.SelectedValue='gpt-6.1-terra'
 Flush-Ui
 $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
 if($command.type -cne 'preference' -or $command.name -cne 'captionModel' -or $command.value -cne 'gpt-6.1-terra'){throw 'wrong preference'}
@@ -514,7 +539,7 @@ if($uiCaptionModel.SelectedItem.Tag -ne $command.value){throw 'pending selection
 Reset-PendingPreferences
 $script:stats.captionModel=$command.value
 Sync-CallOptions
-if($uiCaptionModel.SelectedIndex -ne 1 -or (Get-CallVoiceName 'ttsJa') -ne 'Iro'){throw 'wrong restored translator or voice'}
+if($uiCaptionModel.SelectedItem.Tag -cne 'gpt-6.1-terra' -or (Get-CallVoiceName 'ttsJa') -ne 'Iro'){throw 'wrong restored translator or voice'}
 $script:stats.captionModel='auto'
 $menu.captionModels='${JSON.stringify(captionMenu({callSource:'subscription',chatSource:'subscription'},{catalog:{models:[{id:'sub-lite',label:'Sub Lite'}]}}))}'|ConvertFrom-Json
 Set-CallChoices $menu
@@ -522,14 +547,23 @@ Flush-Ui
 if($uiCaptionModel.SelectedIndex -ne 0 -or $uiCaptionModelHint.Text -ne $menu.captionModels[0].hint -or $uiCaptionModel.SelectedItem.Content -cne '订阅 · GPT-6 Luna' -or
    $uiCaptionModel.SelectedItem.Tag -cne 'subscription:gpt-6-luna' -or $uiCaptionModelHint.Text -notmatch '订阅额度'){throw 'stale companion'}
 if($script:worker.StandardInput.ToString()){throw 'menu refresh must not send a preference'}
+$uiCaptionModel.SelectedValue='off'
+Flush-Ui
+$command=ConvertFrom-Json $script:worker.StandardInput.ToString()
+if($command.name -cne 'captionModel' -or $command.value -cne 'off' -or $uiCaptionModelHint.Text -notmatch '原文'){throw '未关闭翻译'}
+[void]$script:worker.StandardInput.GetStringBuilder().Clear()
+Reset-PendingPreferences
+$script:stats.captionModel='off'
+Sync-CallOptions
+if($uiCaptionModel.SelectedItem.Tag -cne 'off' -or (Get-CallVoiceName 'ttsJa') -ne 'Iro'){throw '未保留原文选择或声线'}
 $script:stats.captionModel='gpt-6.1-terra'
 Sync-CallOptions
 Flush-Ui
 if($uiCaptionModel.SelectedItem.IsEnabled -or $uiCaptionModelHint.Text -notmatch '重新选择'){throw 'silent provider switch'}
-$uiCaptionModel.SelectedIndex=1
+$uiCaptionModel.SelectedValue='subscription:sub-lite'
 Flush-Ui
 $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
-if($command.name -ne 'captionModel' -or $command.value -cne 'subscription:sub-lite' -or $uiCaptionModel.Items.Count -ne 2){throw 'replacement selection'}
+if($command.name -ne 'captionModel' -or $command.value -cne 'subscription:sub-lite' -or $uiCaptionModel.Items.Count -ne 3){throw 'replacement selection'}
 [void]$script:worker.StandardInput.GetStringBuilder().Clear()
 Reset-PendingPreferences
 $script:stats.captionModel=$command.value
@@ -539,8 +573,9 @@ $menu.ranges=@{asrPauseMs=@{min=100;max=5000;unit='毫秒'}}
 $menu.engines=@{asr=$true;qwenAsr=$false}
 Set-CallChoices $menu
 Flush-Ui
-if($uiCaptionSettings.Visibility -ne 'Visible' -or $uiCaptionModel.IsEnabled -or $uiCaptionModel.SelectedItem.Content -cne '通话模型' -or
-   $uiCaptionModelHint.Text -cne '翻译任务由通话模型完成' -or $script:worker.StandardInput.ToString()){throw 'translation not locked'}
+if($uiCaptionSettings.Visibility -ne 'Visible' -or !$uiCaptionModel.IsEnabled -or $uiCaptionModel.SelectedItem.Tag -cne 'auto' -or
+   $uiCaptionModel.Items.Count -ne 2 -or $uiCaptionMethod.Text -notmatch '一次生成.*记忆.*不额外调用翻译模型' -or
+   $script:worker.StandardInput.ToString()){throw 'local caption menu'}
 $script:localAsrCall=$false
 Set-CallChoices $menu
 Flush-Ui
@@ -548,7 +583,18 @@ if(!$uiCaptionModel.IsEnabled -or $uiCaptionModel.SelectedItem.Tag -ne 'subscrip
    $script:worker.StandardInput.ToString()){throw 'return to Live lost the previous translator'}
 $script:localAsrCall=$true
 Set-CallChoices $menu
-if($uiAsrModel.Items.Count -ne 2 -or $uiAsrModel.SelectedItem.Tag -ne 'sensevoice' -or
+foreach($value in 'off','auto'){
+    $uiCaptionModel.SelectedValue=$value
+    Flush-Ui
+    $command=ConvertFrom-Json $script:worker.StandardInput.ToString()
+    if($command.name -ne 'captionModel' -or $command.value -cne $value){throw 'local caption preference'}
+    [void]$script:worker.StandardInput.GetStringBuilder().Clear()
+    Reset-PendingPreferences
+    $script:stats.captionModel=$value
+    Set-CallChoices $menu
+    if($uiCaptionModel.SelectedItem.Tag -cne $value -or $script:worker.StandardInput.ToString()){throw 'local caption reset'}
+}
+if($uiAsrModel.Items.Count -ne 3 -or $uiAsrModel.SelectedItem.Tag -ne 'sensevoice' -or
     $uiAsrModel.Items[1].IsEnabled -or $uiAsrModel.Items[1].ToolTip -notmatch '选 4 安装 Qwen3-ASR'){throw 'missing ASR installation state'}
 [void]$uiAsrPauseMs.ApplyTemplate()
 if($uiAsrPauseMs.Text -ne '600' -or $uiAsrPauseMs.Template.FindName('Unit',$uiAsrPauseMs).Text -ne '毫秒' -or
@@ -575,6 +621,15 @@ Reset-PendingPreferences
 $script:stats.senseLanguage='auto'
 $menu.engines.qwenAsr=$true
 Set-CallChoices $menu
+$uiAsrModel.SelectedIndex=2
+Flush-Ui
+$command=ConvertFrom-Json $script:worker.StandardInput.ToString()
+if($command.name -cne 'asrModel' -or $command.value -cne 'auto' -or $uiAsrModelHint.Text -notmatch 'SenseVoice.*Qwen3-ASR'){throw 'ASR follow voice'}
+[void]$script:worker.StandardInput.GetStringBuilder().Clear()
+Reset-PendingPreferences
+$script:stats.asrModel='auto'
+Set-CallChoices $menu
+if($uiAsrModel.SelectedItem.Tag -ne 'auto'){throw 'lost ASR follow voice'}
 $uiAsrModel.SelectedIndex=1
 Flush-Ui
 $command=ConvertFrom-Json $script:worker.StandardInput.ToString()

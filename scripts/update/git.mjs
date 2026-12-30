@@ -1,7 +1,7 @@
 import {spawnSync} from 'node:child_process';
-import {childEnv,gitProgram} from './github.mjs';
+import {checkPackage,childEnv,gitProgram,repository} from './github.mjs';
 
-const origin=/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)Silverdragon003\/dragonbot(?:\.git)?\/?$/i;
+const origin=/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i;
 const valid=/^[0-9a-f]{40}$/;
 const dirty='检测到本机未提交的改动。请先自行提交或另存改动，更新脚本不会清理工作区。';
 export function commands(root){
@@ -19,7 +19,8 @@ export function gitUpdate(run){
   const read=(...args)=>run(args);
   function verify(){
     if(read('rev-parse','--show-prefix')!=='')throw Error('请从仓库根目录运行。');
-    if(!origin.test(read('remote','get-url','origin')))throw Error('origin 没有指向官方 DragonBot 仓库，未更改远端。');
+    const remote=origin.exec(read('remote','get-url','origin'));
+    if(remote?.[1].toLowerCase()!==repository.toLowerCase())throw Error('origin 未指向 '+repository+'，已停止更新，未更改远端。');
     if(read('branch','--show-current')!=='main')throw Error('当前不在 main 分支，未切换分支。');
   }
   verify();
@@ -40,6 +41,10 @@ export function gitUpdate(run){
     const changes=read('diff','--name-only','-z',before,latest,'--').split('\0');
     if(changes.some(n=>/^(?:local|node_modules|recordings|data|\.env)(?:\/|$)/i.test(n)))
       throw Error('远端提交包含本机数据目录，已停止。');
+    const pkg=read('show',latest+':package.json');
+    let target;
+    try{target=JSON.parse(pkg);}catch{throw Error('远端 package.json 无法读取，已停止。');}
+    checkPackage(target);
     const locks=new Map();
     for(const dir of ['','src/memory/engine/']){
       if(!changes.includes(dir+'package-lock.json'))continue;

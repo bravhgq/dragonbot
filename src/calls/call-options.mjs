@@ -20,7 +20,10 @@ export function automaticTranslator(profile){
 // A selection is scoped to a service. Only expose routes whose credentials
 // already belong to this companion. The phone never supplies a model or URL.
 export function captionMenu(profile,{catalog,hasApi=true}={}){
-  if(profile.localAsr)return [{id:'auto',name:'通话模型',hint:'翻译任务由通话模型完成'}];
+  if(profile.localAsr)return [
+    {id:'auto',name:'通话模型 · 中文字幕',hint:'日语配音显示中文字幕。'},
+    {id:'off',name:'仅原文 · 日语字幕',hint:'日语配音只显示日语原文。'}
+  ];
   const live=profile.callSource??'api',sources=[live,profile.chatSource,profile.auxSource];
   const choices=new Map();
   function add(id,name,hint,source,model,effort=''){
@@ -45,12 +48,14 @@ export function captionMenu(profile,{catalog,hasApi=true}={}){
   }
   if(sources.includes('subscription')){
     if(live!=='subscription')add('subscription:','订阅 · 跟随 Codex','使用当前 Codex 默认模型，消耗订阅额度。','subscription','','low');
-    const rows=[...(catalog?.models??[])];
+    const rows=[...(catalog?.models??catalog?.captionFallback??[])];
+    if(!catalog?.models&&catalog?.defaultModel)rows.push({id:catalog.defaultModel});
     if(profile.chatSource==='subscription')rows.push({id:profile.subscriptionChatModel});
     if(profile.auxSource==='subscription')rows.push({id:profile.subscriptionCallModel});
-    for(const {id,label,efforts} of rows){
+    for(const {id,label,efforts,cached} of rows){
       if(!modelId(id)||/^gpt-live/i.test(id))continue;
-      add('subscription:'+id,'订阅 · '+(label||id),'使用 '+id+'，消耗订阅额度。','subscription',id,subscriptionEffort(efforts));
+      const hint=cached?'来自本机缓存，可重新连接刷新。使用订阅额度。':'使用 '+id+'，消耗订阅额度。';
+      add('subscription:'+id,'订阅 · '+(label||id),hint,'subscription',id,subscriptionEffort(efforts));
     }
   }
   if(sources.includes('deepseek')){
@@ -61,7 +66,10 @@ export function captionMenu(profile,{catalog,hasApi=true}={}){
   if(profile.auxSource==='custom'&&profile.auxModel){
     add('custom:'+profile.auxModel,'其他 API · '+profile.auxModel,'翻译所需的转写会发往已配置的通话兼容接口。','custom',profile.auxModel);
   }
-  return [...choices.values()];
+  // 保留第一项作为旧版自动设置的默认选择。关闭时不绑定任何翻译服务。
+  const menu=[...choices.values()];
+  menu.splice(1,0,{id:'off',name:'关闭翻译 · 仅原文',hint:'保留原文字幕和配音，不请求字幕翻译。'});
+  return menu;
 }
 
 // Before the split, a pinned OpenAI model could be dormant behind a fixed
@@ -69,7 +77,7 @@ export function captionMenu(profile,{catalog,hasApi=true}={}){
 export function migrateCaption(profile,data,choices){
   if(profile.localAsr||data.independentCaptions)return;
   data.independentCaptions=true;
-  if(!data.captionModel||data.captionModel==='auto')return;
+  if(!data.captionModel||data.captionModel==='auto'||data.captionModel==='off')return;
   if(officialTranslator(data.captionModel)&&(profile.legacyCaption||profile.auxSource==='api'&&!profile.auxModel))return;
   const source=profile.auxSource;
   const model=source==='subscription'?profile.subscriptionCallModel:
@@ -81,7 +89,7 @@ export function migrateCaption(profile,data,choices){
 }
 
 function validCaptionChoice(value){
-  if(value==='auto'||officialTranslator(value))return true;
+  if(value==='auto'||value==='off'||officialTranslator(value))return true;
   if(typeof value!=='string')return false;
   const index=value.indexOf(':');
   if(index<1)return false;
@@ -128,7 +136,7 @@ export function acceptsCallOption(name,value,voices=[]){
     return Number.isFinite(value)&&value>=min&&value<=max&&Number.isSafeInteger(value*10**decimals);
   }
   if(name==='captionModel')return validCaptionChoice(value);
-  if(name==='asrModel')return !!asrManifest(value);
+  if(name==='asrModel')return value==='auto'||!!asrManifest(value);
   if(name==='senseLanguage')return validSenseLanguage(value);
   if(name==='callSound')return ['ja','zh','native','vc'].includes(value);
   if(name==='callTiming'||name==='topicsEnabled'||name==='topicIdeas')return typeof value==='boolean';

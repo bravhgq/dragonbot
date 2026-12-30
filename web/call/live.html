@@ -111,7 +111,7 @@
         <div id="styles" class="preference" hidden>
           <div id="modeChoices" class="language" role="group" aria-label="选择通话模式">
             <button id="chooseZh" aria-pressed="false" aria-description="Astra 用中文回答">中文</button>
-            <button id="chooseJa" aria-pressed="true" aria-description="你说中文，她说日语，配中文字幕">日语</button>
+            <button id="chooseJa" aria-pressed="true" aria-description="你说中文，她说日语。字幕语言由电脑通话设置决定。">日语</button>
             <button id="chooseNative" aria-pressed="false" aria-description="Astra 沿用她的人格和记忆，直接和你对话。">原生</button>
           </div>
           <label id="vcOutput" class="option" hidden>
@@ -120,6 +120,13 @@
             <span class="toggle"></span>
           </label>
         </div>
+        <label class="preference" id="inputSetting" hidden>
+          <span class="setting"><svg aria-hidden="true"><use href="#mic"/></svg>麦克风</span>
+          <select id="inputChoice" autocomplete="off" aria-label="通话麦克风">
+            <option value="auto">自动选择</option>
+            <option value="browser">浏览器默认</option>
+          </select>
+        </label>
         <label class="option preference" id="rememberPreference">
           <span class="setting"><svg aria-hidden="true"><use href="#bookmark"/></svg><span>保留通话记忆
             <small id="rememberHint"><span>保存问答，整理长期记忆和待跟进事项</span><span>本次不保存问答，也不更新记忆</span></small>
@@ -146,6 +153,7 @@
       </div>
       <div id="during" hidden>
         <div id="liveSwitches"></div>
+        <div id="inputMonitor" hidden><span id="inputDevice"></span><span id="inputSignal"></span></div>
         <p class="sub" id="cameraNote" role="status" hidden></p>
         <div class="row">
           <button id="mute" class="round" aria-pressed="false"><span><svg><use id="micIcon" href="#mic"/></svg></span><b id="micText">静音</b></button>

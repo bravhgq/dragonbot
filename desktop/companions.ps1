@@ -21,7 +21,7 @@ function New-CompanionRecord([string]$id,[string]$name){
         deepseekChatModel='deepseek-flash';deepseekVoiceModel='deepseek-flash';deepseekAuxModel='deepseek-flash'
         deepseekChatEffort='none';deepseekVoiceEffort='none';deepseekAuxEffort='none';deepseekWindow=0
         customProtocol='responses';customModel='';customVoiceModel='';customAuxModel='';customWindow=0
-        openaiKey='';customKey='';useEnv=(!$script:isPortable);deepseekKey='';useDeepLocal=(!$script:isPortable)
+        openaiKey='';customKey='';useEnv=(!$script:isPortable);deepseekKey='';useDeepLocal=(!$script:isPortable);enableDeepSearch=$false
     }
 }
 function New-WhaleCompanionRecord {
@@ -139,6 +139,7 @@ function Read-CompanionBook {
             }
             if($entry.auxSource -cnotin @('','api','subscription','deepseek','custom')){throw 'auxSource'}
             if($entry.localAsr -isnot [bool]){throw 'localAsr'}
+            if($entry.enableDeepSearch -isnot [bool]){throw 'enableDeepSearch'}
             if($oldVoice -and $entry.localAsr -and $entry.callSource -eq 'subscription'){
                 $entry.subscriptionVoiceModel=if($entry.subscriptionChatModel){$entry.subscriptionChatModel}else{'@default'}
                 $entry.subscriptionVoiceEffort=$entry.subscriptionChatEffort
@@ -288,7 +289,9 @@ function Start-CompanionWorker($entry,[bool]$fresh=$false,[bool]$allowScan=$fals
         [void][IO.Directory]::CreateDirectory($folder)
         $sources=@($entry.chatSource,$entry.callSource,(Get-AuxSource $entry))
         $token=if('api' -in $sources){Get-OpenAIKeyFor $entry}else{''}
-        $deep=if('deepseek' -in $sources){Get-DeepSeekKeyFor $entry}else{''}
+        # 搜索授权属于当前伙伴。未勾选使用本机密钥时，不借用其他凭据。
+        $deepSearch=$entry.enableDeepSearch -eq $true
+        $deep=if($deepSearch -or 'deepseek' -in $sources){Get-DeepSeekKeyFor $entry}else{''}
         if((!$token -and $entry.chatSource -eq 'api' -and $entry.callSource -eq 'api') -or
            (!$deep -and 'deepseek' -in $sources)){Set-CompanionPhase $slot 'noKey';return}
         $file=Get-CompanionLoginPath $id
@@ -317,7 +320,7 @@ function Start-CompanionWorker($entry,[bool]$fresh=$false,[bool]$allowScan=$fals
             testOnce=($legacy -and $script:testOnce);liveOnce=($legacy -and $script:liveOnce)
             profile=(Get-CompanionPublicSettings $entry);openaiKey=[string]$token
             customKey=$(if('custom' -in $sources){[string]$entry.customKey}else{''})
-            deepseekKey=[string]$deep
+            deepseekKey=[string]$deep;enableDeepSearch=[bool]($deepSearch -and $deep)
         }
         try{
             $usage=Read-Login (Join-Path $folder 'voice-usage.dpapi')

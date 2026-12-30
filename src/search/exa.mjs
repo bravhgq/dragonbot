@@ -29,7 +29,7 @@ export function exaRequest(query,time,style='chat'){
   return {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'web_search_exa',
     arguments:{query:safe,numResults:style==='detail'?6:5,objective}}};
 }
-async function readBody(r){
+export async function readBody(r){
   if(Number(r.headers.get('content-length'))>maxBytes||!r.body){
     await r.body?.cancel().catch(()=>{});
     throw new ExaError('invalid');
@@ -65,6 +65,22 @@ function rpcResult(text){
   throw new ExaError('invalid');
 }
 
+// 两个服务都只接受结果头部的公开网址。摘录、标题和模型生成的文字不能提供链接。
+export function resultPage(rawURL,rawTitle,date,body){
+  const url=publicURL(rawURL);
+  if(!url||url.length>600||typeof body!=='string')return null;
+  const title=titleOnly(rawTitle)||'网页原文';
+  const published=typeof date==='string'?date.match(/^\d{4}-\d\d-\d\d/)?.[0]??'':'';
+  const excerpt=clean(body.replace(/\[([^\]\n]{0,160})\]\(https?:\/\/[^\s]+\)/gi,'$1')
+    .replace(/(?:https?:\/\/|www\.)[^\s<>"'，。！？；、）】]+/gi,' ')
+    .replace(/[^\s@]+@[^\s@]+\.\S+/g,' '),3400);
+  return excerpt.length>=8&&!looksSecret(excerpt)&&!looksSecret(title)?{url,title,published,excerpt}:null;
+}
+export function retryAfter(headers,ms){
+  const hint=headers.get('retry-after');
+  const delay=/^\d+$/.test(hint??'')?Number(hint)*1000:Date.parse(hint)-ms;
+  return ms+Math.max(1000,delay||60000);
+}
 export function exaPages(text){
   const pages=[],seen=new Set();
   for(const part of rpcResult(text)){
@@ -76,15 +92,9 @@ export function exaPages(text){
     for(const record of body.split(/\n\n---\n\n(?=Title: )/u)){
       const m=/^Title:[ \t]*([^\n]*)\nURL:[ \t]*(\S+)\n(?:Published(?: Date)?:[ \t]*([^\n]*)\n)?(?:Author:[^\n]*\n)?(?:Highlights|Text|Content):[ \t]*\n?([\s\S]+)$/u.exec(record.trim());
       if(!m)continue;
-      const url=publicURL(m[2]);
-      if(!url||url.length>600||seen.has(url))continue;
-      const title=titleOnly(m[1])||'网页原文';
-      const published=m[3]?.match(/^\d{4}-\d\d-\d\d/)?.[0]??'';
-      const excerpt=clean(m[4].replace(/\[([^\]\n]{0,160})\]\(https?:\/\/[^\s]+\)/gi,'$1')
-        .replace(/(?:https?:\/\/|www\.)[^\s<>"'，。！？；、）】]+/gi,' ')
-        .replace(/[^\s@]+@[^\s@]+\.\S+/g,' '),3400);
-      if(excerpt.length<8||looksSecret(excerpt)||looksSecret(title))continue;
-      seen.add(url);pages.push({url,title,published,excerpt});
+      const page=resultPage(m[2],m[1],m[3],m[4]);
+      if(!page||seen.has(page.url))continue;
+      seen.add(page.url);pages.push(page);
       if(pages.length>=6)return pages;
     }
   }
@@ -104,9 +114,7 @@ export function createExa({now=Date.now,send=globalThis.fetch}={}){
       if(!r.ok){
         await r.body?.cancel().catch(()=>{});
         if(r.status===429){
-          const hint=r.headers.get('retry-after');
-          const delay=/^\d+$/.test(hint??'')?Number(hint)*1000:Date.parse(hint)-now();
-          retryAt=now()+Math.max(1000,Math.min(86400000,delay||60000));
+          retryAt=Math.max(retryAt,retryAfter(r.headers,now()));
           throw new ExaError('limit',429);
         }
         throw new ExaError(r.status===403?'denied':'unavailable',r.status);

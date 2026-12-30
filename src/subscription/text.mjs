@@ -1,4 +1,4 @@
-import {CodexSession,subscriptionFailure,classify} from './codex.mjs';
+import {CodexSession,subscriptionFailure,classify,takeSubscription,prepareSubscription} from './codex.mjs';
 import {companion} from '../companion.mjs';
 
 const base='你是 DragonBot 中的对话模型。按本次提供的角色和任务输出最终结果。只处理给出的材料，不访问电脑、文件、网络或工具。';
@@ -28,9 +28,21 @@ export function textTurn(payload){
 }
 function turnFailure(err){
   const code=err?.codexErrorInfo;
-  if(code==='usageLimitExceeded'||code==='rateLimitExceeded')return subscriptionFailure('quota');
+  const failure=code?.httpConnectionFailed??code?.responseStreamConnectionFailed??
+    code?.responseStreamDisconnected??code?.responseTooManyFailedAttempts;
+  const status=failure?.httpStatusCode;
+  if(code==='usageLimitExceeded'||code==='rateLimitExceeded'||status===429)return subscriptionFailure('quota');
   if(code==='contextWindowExceeded')return subscriptionFailure('context');
-  return classify(err);
+  if(code==='modelNotFound')return subscriptionFailure('model');
+  if(code==='unauthorized'||status===401)return subscriptionFailure('login');
+  if(code==='badRequest'||status===403)return subscriptionFailure('unsupported');
+  if(status===408||status===504)return subscriptionFailure('timeout');
+  const result=classify(err);
+  // 收到 HTTP 状态码、读流超时或连接中断时无法确认上游是否已执行，不能重发。
+  if((code?.httpConnectionFailed||code?.responseStreamConnectionFailed)&&status==null&&
+    /\b(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|connection refused|dns error|connect timeout)\b/i.test(err.message))
+    result.connectFailed=true;
+  return result;
 }
 // One ephemeral thread per active local-ASR call. The page's playback
 // transcript is authoritative: an unplayed or interrupted reply must never
@@ -110,18 +122,39 @@ export async function subscriptionText(payload,options={}){
   const {phone}=options;
   if(phone&&payload.text?.format?.name==='astra_phone_reply'&&turn.input.length===1)
     return phone.send(turn,options,phone);
-  const client=options.client??new CodexSession();
-  try{return await runTurn(turn,{...options,client},false);}
-  finally{await client.close();}
+  // 只重连独立的 QQ 纯文字回复。检测、图片、通话和后台任务保留各自的时限和会话。
+  const chat=!options.client&&!phone&&payload.text?.format?.name==='chat_reply'&&turn.input.length===1;
+  const timeout=options.timeout??85000,deadline=AbortSignal.timeout(timeout),end=performance.now()+timeout;
+  let client=options.client??(chat?takeSubscription():new CodexSession());
+  for(let attempts=1;;attempts++){
+    let failure;
+    try{
+      const result=await runTurn(turn,{...options,client,deadline},false);
+      if(chat)prepareSubscription();
+      return result;
+    }catch(error){
+      options.signal?.throwIfAborted();
+      error.attempts=attempts;
+      const unsent=['start','thread'].includes(error.stage)||error.connectFailed&&!error.progress&&!error.serverRetried;
+      if(!chat||attempts!==1||client.closing||!unsent||!['connection','timeout'].includes(error.subscription))throw error;
+      failure=error;
+    }finally{await client.close();}
+    // 首次会话完全收尾后才允许重连，且共用原始截止时间和代理，避免并发或降级。
+    options.signal?.throwIfAborted();
+    if(deadline.aborted||end-performance.now()<5000)throw failure;
+    client=new CodexSession({proxyRoute:client.proxyRoute});
+  }
 }
-async function runTurn(turn,{timeout=85000,signal,model='',effort='low',window=0,client},reuse){
-  const deadline=AbortSignal.timeout(timeout);
+async function runTurn(turn,{timeout=85000,signal,model='',effort='low',window=0,client,deadline=AbortSignal.timeout(timeout)},reuse){
   const until=signal?AbortSignal.any([signal,deadline]):deadline;
+  let stage='start',progress=false,serverRetried=false;
   try{
     if(!reuse){
       await client.start(until);
+      stage='thread';
       await client.thread({base:turn.base,developer:turn.developer,model,effort,window,signal:until});
     }
+    stage='submit';
     return await new Promise((resolve,reject)=>{
       let reply='',turnId='',settled=false,usage;
       function done(error,value){
@@ -131,20 +164,36 @@ async function runTurn(turn,{timeout=85000,signal,model='',effort='low',window=0
         client.off('notice',onEvent);client.off('lost',lost);
         if(error)reject(error);else resolve(value);
       }
+      function interrupt(){
+        if(!settled&&turnId)client.rpc('turn/interrupt',{threadId:client.threadId,turnId},{timeout:600}).catch(()=>{});
+      }
       function abort(){
-        if(turnId)client.rpc('turn/interrupt',{threadId:client.threadId,turnId},{timeout:600}).catch(()=>{});
+        interrupt();
         done(signal?.aborted?signal.reason:subscriptionFailure('timeout'));
       }
       function lost(){done(subscriptionFailure());}
+      function started(turn){
+        if(settled)return;
+        stage='reply';
+        turnId=turn?.id||turnId;
+      }
       function onEvent(name,a){
-        if(name==='turn/started')turnId=a.turn?.id;
+        if(name==='turn/started')started(a.turn);
+        if(typeof name==='string'&&name.startsWith('item/')&&a.item?.type!=='userMessage')progress=true;
+        if(name==='error'&&a.willRetry)serverRetried=true;
         if(name==='thread/tokenUsage/updated'){
+          progress=true;
           const v=a.tokenUsage?.last;
           if(v)usage={total_tokens:v.totalTokens,input_tokens:v.inputTokens,input_tokens_details:{cached_tokens:v.cachedInputTokens}};
         }
         if(name==='item/completed'&&a.item?.type==='agentMessage')reply=a.item.text;
-        if(name==='error'&&!a.willRetry)return done(turnFailure(a.error));
+        if(name==='error'&&!a.willRetry){
+          const failure=turnFailure(a.error);
+          if(failure.connectFailed)interrupt();
+          return done(failure);
+        }
         if(name!=='turn/completed')return;
+        if(a.turn?.items?.some(i=>i.type!=='userMessage'))progress=true;
         if(a.turn?.status!=='completed')return done(turnFailure(a.turn?.error));
         const text=a.turn.items?.findLast(i=>i.type==='agentMessage')?.text||reply;
         if(typeof text!=='string'||!text.trim()||text.length>256000)return done(subscriptionFailure('format'));
@@ -160,11 +209,16 @@ async function runTurn(turn,{timeout=85000,signal,model='',effort='low',window=0
       until.addEventListener('abort',abort,{once:true});
       if(until.aborted)return abort();
       client.rpc('turn/start',{threadId:client.threadId,input:turn.input,effort,environments:[],
-        ...(turn.outputSchema?{outputSchema:turn.outputSchema}:{})},{signal:until}).catch(e=>done(e));
+        ...(turn.outputSchema?{outputSchema:turn.outputSchema}:{})},{signal:until})
+        .then(result=>started(result?.turn),e=>{interrupt();done(e);});
     });
   }catch(e){
     if(signal?.aborted)throw signal.reason;
-    throw deadline.aborted?subscriptionFailure('timeout'):classify(e);
+    const failure=deadline.aborted?subscriptionFailure('timeout'):classify(e);
+    failure.stage??=stage;
+    if(progress)failure.progress=true;
+    if(serverRetried)failure.serverRetried=true;
+    throw failure;
   }
 }
 

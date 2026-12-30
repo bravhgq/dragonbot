@@ -4,7 +4,7 @@ import {clearFollowUps,dueFollowUp,followCommand,learnFollowUps,pruneFollowUps} 
 export {looksSecret,sensitive};
 import {listNotes} from './recall.mjs';
 const day=ms=>new Date(ms).toDateString();
-export const outreach=Object.freeze({start:9,end:23,limit:6,checks:12,lookups:3,gapMinutes:90});
+export const outreach=Object.freeze({start:9,end:23,limit:6,checks:12,lookups:6,gapMinutes:90});
 const nextCheck=ms=>ms+randomInt(45,76)*60000;
 export function browsing(data){
   return data.enabled&&data.browseEnabled!==false&&(!data.webMode||data.webMode==='auto');

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import {EventEmitter} from 'node:events';
 import {createHash,randomBytes,webcrypto} from 'node:crypto';
 import {mkdtempSync,writeFileSync,mkdirSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -37,6 +39,7 @@ test('Call times accept whole values and only sight intervals allow tenths, with
     assert.equal(callOptions({senseLanguage:lang}).senseLanguage,'zh');
   }
   assert(acceptsCallOption('asrModel','sensevoice'));
+  assert.equal(callOptions({asrModel:'auto'}).asrModel,'auto');
   for(const wrong of ['../qwen','qwen3-asr-1.7b',null,true,['sensevoice'],{id:'sensevoice'}]){
     assert(!acceptsCallOption('asrModel',wrong));
     assert.equal(callOptions({asrModel:wrong}).asrModel,'sensevoice');
@@ -101,6 +104,12 @@ test('Call settings persist by owner, survive cold starts, and stay out of promp
   const initialTuning={...defaults,captionModel:'gpt-6-luna'};
   let bot=start('a');
   assert.deepEqual(hooks.callTuning(),initialTuning);
+  assert.equal(bot.configure('asrModel','auto'),'ok');
+  bot.disconnect();bot=start('a');
+  assert.equal(hooks.callTuning().asrModel,'auto');
+  assert.equal(hooks.autoPause(),true);
+  assert.equal(bot.configure('asrPauseMs',600),'ok');
+  assert.equal(hooks.autoPause(),false,'明确设置 600 毫秒也要关闭自动断句');
   for(const [name,value] of Object.entries(prefs))assert.equal(bot.configure(name,value),'ok');
   assert.deepEqual(hooks.callTuning(),prefs);
   for(const [name,value] of Object.entries(prefs))assert.equal(last[name],value);
@@ -111,6 +120,7 @@ test('Call settings persist by owner, survive cold starts, and stay out of promp
   bot.disconnect();assert.deepEqual(hooks.callTuning(),initialTuning);
   bot=start('b');assert.deepEqual(hooks.callTuning(),initialTuning);bot.disconnect();
   bot=start('a');assert.deepEqual(hooks.callTuning(),prefs);
+  assert.equal(hooks.autoPause(),false);
   fail=true;assert.equal(bot.configure('callMinutes',1),'storage');bot.disconnect();
   fail=false;bot=start('a');assert.deepEqual(hooks.callTuning(),prefs);
   assert.equal(bot.configure('topicIdeas',false),'ok');
@@ -185,6 +195,69 @@ test('Catalog entries require individual hashes and cannot select arbitrary loca
 
 const sdp='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fingerprint:sha-256 F1:02\r\na=ice-ufrag:Test\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
 const control=randomBytes(24).toString('hex');
+test('跟随配音按接听页最终语言预热并复用识别进程，手选模型不会跟着切换',async t=>{
+  const qwen='qwen3-asr-0.6b-int8',sense='sensevoice';
+  const keys=await webcrypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveKey']);
+  const pub=Buffer.from(await webcrypto.subtle.exportKey('raw',keys.publicKey)).toString('base64');
+  for(const [selected,first,last,missing,expected] of [
+    ['auto','zh','ja',null,[sense,qwen]],['auto','ja','zh',null,[qwen,sense]],
+    ['auto','zh','zh',qwen,[sense]],['auto','ja','ja',sense,[qwen]],
+    [qwen,'zh','ja',null,[qwen]],[sense,'ja','zh',null,[sense]]
+  ]){
+    const workers=[],saved={asrModel:selected,callSound:first};
+    const calls=createCalls({localAsr:true,subscription:true,desktopPort:0,prewarm:true,available:()=>true,
+      artwork:()=>null,avatar:()=>null,readContext:()=>({}),callTuning:()=>saved,
+      canRecognize:model=>{assert.notEqual(model,'auto');return model!==missing;},
+      recognizer:({model})=>{
+        assert(workers.every(w=>w.closed));
+        const worker={model,ready:Promise.resolve(),close(){this.closed=true;}};
+        workers.push(worker);return worker;
+      },speech:()=>({ready:Promise.resolve({}),close(){}})});
+    t.after(()=>calls.stop());
+    const {origin,hash}=new URL(await calls.invite({desktop:true}));
+    saved.asrModel=last==='zh'?qwen:sense;
+    const post=(route,params)=>fetch(origin+'/api/'+route,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+      body:JSON.stringify({token:hash.slice(1),...params,asrModel:saved.asrModel})});
+    const check=await (await post('check')).json();
+    assert(check.asrReady);assert.equal(check.preferred,first);
+    assert.equal(check.hybrid,missing!==qwen);assert.equal(check.chinese,missing!==sense);
+    assert(!Object.hasOwn(check,'asrModel'));
+    if(missing){
+      const language=missing===qwen?'ja':'zh';
+      assert.equal((await post('warm',{language,revision:1})).status,503);
+      assert.equal((await post('session',{mode:language,pub,control,localAsr:true})).status,503);
+      assert.equal(workers.length,0);
+    }
+    for(const [revision,language] of [[1,first],[2,last],[2,last]]){
+      assert((await (await post('warm',{language,revision})).json()).ready);
+    }
+    assert.equal((await post('warm',{language:first,revision:1})).status,409);
+    assert.deepEqual(workers.map(w=>w.model),expected);
+    assert.equal((await post('session',{mode:last,pub,control,localAsr:true})).status,201);
+    assert.deepEqual(workers.map(w=>w.model),expected);
+    assert(!workers.at(-1).closed);calls.stop();assert(workers.every(w=>w.closed));
+  }
+});
+test('仅自动分配的临时端口会避开 Fetch 限制，每次重试都等关闭完成且最多尝试八次',async t=>{
+  let count=0,active=false;
+  t.mock.method(http,'createServer',()=>Object.assign(new EventEmitter(),{
+    setTimeout(){},closeAllConnections(){},
+    listen(){assert(!active);active=true;count++;queueMicrotask(()=>this.emit('listening'));},
+    address(){return {port:count===2?18000:6666};},
+    close(done){queueMicrotask(()=>{active=false;done?.();});}
+  }));
+  for(const port of [0,6666,0]){
+    const calls=createCalls({desktopPort:port,available:()=>false,avatar:()=>null,artwork:()=>null});
+    const start=count;
+    try{
+      const opened=calls.invite({desktop:true});
+      if(!start)assert.equal(new URL(await opened).port,'18000');
+      else if(port)assert.equal(new URL(await opened).port,'6666');
+      else await assert.rejects(opened,/desktop/);
+      assert.equal(count-start,!start?2:port?1:8);
+    }finally{calls.stop();await Promise.resolve();}
+  }
+});
 for(const desktop of [false,true])for(const mode of ['live','deep']){
   test((desktop?'Desktop':'Phone')+' / '+mode+' pins voice and timing to each invitation, including redial',async t=>{
     let time=1000,saved={...prefs},tunnelMs,usedTopics,receivedContext;
@@ -286,7 +359,7 @@ test('translator selection is validated exactly and defaults to the live service
     assert.equal(captionMenu({...official,protocol})[0].translator.model,'gpt-6-luna');
   }
   const choices=captionMenu(official);
-  assert.deepEqual(choices.map(x=>x.id),['gpt-6-luna','gpt-6.1-terra','gpt-6.3-astra']);
+  assert.deepEqual(choices.map(x=>x.id),['gpt-6-luna','off','gpt-6.1-terra','gpt-6.3-astra']);
   for(const {id,name,hint} of choices){
     assert(name&&hint);assert(acceptsCallOption('captionModel',id));
     assert.equal(callOptions({captionModel:id}).captionModel,id);
@@ -297,7 +370,7 @@ test('translator selection is validated exactly and defaults to the live service
   }
 });
 
-test('the call translator picker preserves active legacy choices, never revives a hidden pin and locks local ASR',()=>{
+test('the call translator picker preserves legacy choices and limits local ASR to bilingual or original captions',()=>{
   const base={callSource:'api',chatSource:'api',protocol:'openai',model:'gpt-6.3-astra',auxSource:'api'};
   const saved={captionModel:'gpt-6.1-terra'};
   migrateCaption(base,saved,captionMenu(base));
@@ -309,13 +382,17 @@ test('the call translator picker preserves active legacy choices, never revives 
   migrateCaption(fixed,dormant,captionMenu(fixed));
   assert.equal(dormant.captionModel,'gpt-6.3-astra');
   const local={...fixed,localAsr:true};
-  assert.equal(captionMenu(local)[0].translator,undefined);
+  assert.deepEqual(captionMenu(local).map(c=>c.id),['auto','off']);
+  assert(!captionMenu(local).some(c=>c.translator));
   const prior={captionModel:'gpt-6-luna'};
   migrateCaption(local,prior,captionMenu(local));
   assert.deepEqual(prior,{captionModel:'gpt-6-luna'});
   const sub={...base,callSource:'subscription',auxModel:'gpt-6.1-terra'};
   const noApi=captionMenu(sub,{hasApi:false});
-  assert.deepEqual(noApi.map(c=>c.translator.source),['subscription']);
+  assert.deepEqual(noApi.map(c=>c.translator?.source),['subscription',undefined]);
+  const off={captionModel:'off'};
+  migrateCaption(sub,off,noApi);
+  assert.equal(off.captionModel,'off');
   for(const old of [{},{captionModel:'auto'}]){
     migrateCaption(sub,old,noApi);
     assert.equal(old.captionModel??'auto','auto');
@@ -377,9 +454,20 @@ test('only a listed translator can receive a caption, and invitation snapshots s
     bot.ready();return bot;
   };
   let bot=start(mixed);
+  const offSignal=new AbortController().signal;
+  assert.equal(bot.configure('captionModel','off'),'ok');
+  assert.equal(hooks.callTuning().captionModel,'off');
+  assert.equal(await hooks.translate('こんにちは',{signal:offSignal}),null);
+  bot.disconnect();
+  bot=start(mixed);
+  assert.equal(hooks.callTuning().captionModel,'off');
+  assert.equal(await hooks.translate('你好',{signal:offSignal,needJapanese:true}),null);
+  assert.equal(sent.length,0);
   assert.equal(bot.configure('captionModel','subscription:unknown'),'invalid');
   assert.equal(bot.configure('captionModel','deepseek:deepseek-flash'),'invalid');
   assert.equal(bot.configure('captionModel','subscription:translate'),'ok');
+  assert.equal(await hooks.translate('こんにちは',{signal:offSignal,captionModel:'off'}),null);
+  assert.equal(sent.length,0);
   const invitation=hooks.callTuning().captionModel;
   assert.equal(bot.configure('captionModel','gpt-6.1-terra'),'ok');
   const signal=new AbortController().signal;
@@ -401,11 +489,11 @@ test('only a listed translator can receive a caption, and invitation snapshots s
 });
 
 for(const desktop of [false,true])test((desktop?'PC':'Phone')+' Irodori uses the translator from invitation creation, never the browser',async t=>{
-  let saved='gpt-6.1-terra',received,time=1000;
-  const jobs=[];
+  let saved,received,time=1000;
+  const jobs=[],spoken=[];
   const calls=createCalls({desktopPort:0,now:()=>time,callTuning:()=>({...defaults,captionModel:saved}),prewarm:true,
     available:()=>true,converterAvailable:()=>false,avatar:()=>null,artwork:()=>null,
-    speech:()=>({ready:Promise.resolve({accelerated:true}),async speak(){return {sound:'YWJj',duration:400,fmt:'mp3'};},close(){}}),
+    speech:()=>({ready:Promise.resolve({accelerated:true}),async speak(line){spoken.push(line);return {sound:'YWJj',duration:400,fmt:'mp3'};},close(){}}),
     expose:async({port})=>({origin:'http://127.0.0.1:'+port,stop(){}}),verify:async()=>{},readContext:()=>({}),
     translate:async(text,opts)=>{jobs.push({text,...opts});return {out:'你先睡着了。'};},
     provider:async options=>{received=options;return {sdp:'answer',close(){}};}
@@ -413,7 +501,8 @@ for(const desktop of [false,true])test((desktop?'PC':'Phone')+' Irodori uses the
   t.after(()=>calls.stop());
   const pair=await webcrypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveKey']);
   const pub=Buffer.from(await webcrypto.subtle.exportKey('raw',pair.publicKey)).toString('base64');
-  for(const expected of ['gpt-6.1-terra','auto']){
+  for(const expected of ['gpt-6.1-terra','off','auto']){
+    saved=expected;
     const {origin,hash}=new URL(await calls.invite({desktop,preferred:'ja'}));
     const post=async(route,data={})=>{
       const resp=await fetch(origin+'/api/'+route,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
@@ -421,15 +510,20 @@ for(const desktop of [false,true])test((desktop?'PC':'Phone')+' Irodori uses the
       const result=await resp.json();assert(resp.ok,route+' '+resp.status);
       assert.doesNotMatch(JSON.stringify(result),/captionModel|gpt-6/);
     };
-    saved='auto';
+    saved=expected==='off'?'auto':'off';
     await post('check');await post('session',{sdp,pub,control,mode:'ja',remember:false});
     const c=received.hybrid;
     c.start();
     c.listen({event_id:'q',start_ms:0,end_ms:200,delta:'我先睡着了吗？'});
-    c.output({event_id:'a',start_ms:250,end_ms:450,delta:'先に寝たね。'});
+    const delta=expected==='off'?'東京大学。':'先に寝たね。';
+    c.output({event_id:'a',start_ms:250,end_ms:450,delta});
     await new Promise(ok=>setImmediate(ok));
-    assert.equal(jobs.at(-1).captionModel,expected);
-    assert.equal(jobs.at(-1).captionContext.current.user,'我先睡着了吗？');
+    assert.equal(spoken.at(-1),delta);
+    if(expected==='off')assert.equal(jobs.length,1);
+    else{
+      assert.equal(jobs.at(-1).captionModel,expected);
+      assert.equal(jobs.at(-1).captionContext.current.user,'我先睡着了吗？');
+    }
     assert.deepEqual(c.resume(),[]);
     calls.stop();
     time+=6000;

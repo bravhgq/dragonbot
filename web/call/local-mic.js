@@ -3,11 +3,29 @@
 (()=>{
   'use strict';
   const rate=16000,frame=320,lead=12,maxFrames=700;
-  function segmenter(inputRate,emit,asrPauseMs){
+  function segmenter(inputRate,emit,asrPauseMs,autoPause,activity){
     const pause=Number.isInteger(asrPauseMs)&&asrPauseMs>=100&&asrPauseMs<=5000?asrPauseMs:600;
     const tail=Math.ceil(pause/(1000*frame/rate));
+    const adaptive=autoPause===true&&pause===600;
     let input=0,sum=0,n=0,pos=0,energy=0,peak=0,chunk=new Int16Array(frame);
     let before=[],parts=[],attack=0,quiet=0,floor=0.0012,more=false;
+    let span=0,voiced=0,run=0,unvoiced=0,talking=false,hesitated=false;
+    // 起声提示只调节本机播放音量。过滤直流、低频震动、敲击和高频噪声，
+    // 送给识别器的原始语音及前后留白仍使用原来的宽松能量门限。
+    function voiceLike(samples,rms){
+      if(peak>6*rms)return false;
+      let sum=0,change=0;
+      for(let i=0;i<frame;i++){
+        sum+=samples[i];
+        if(i)change+=(samples[i]-samples[i-1])**2;
+      }
+      const power=energy*32767**2-sum**2/frame;
+      return change>power*.00065&&change<power*.65;
+    }
+    function hint(next){
+      if(next===talking)return;
+      talking=next;activity?.(next);
+    }
     function send(continuePhrase){
       // A long utterance can reach the packet limit in the middle of a
       // pause. Carry those quiet frames forward so the wait is counted once.
@@ -17,22 +35,37 @@
       for(let i=0;i<end;i++)block.set(parts[i],i*frame);
       emit({pcm:block.buffer,more:continuePhrase,continuing:more,quietMs:quiet*frame*1000/rate});
       parts=carry?parts.slice(end):[];more=continuePhrase;attack=0;quiet=carry;
+      if(!more){
+        hint(false);
+        span=voiced=run=unvoiced=0;hesitated=false;
+      }
     }
     function accept(samples){
       const rms=Math.sqrt(energy/frame);
       const threshold=Math.max(0.0045,Math.min(0.025,floor*2.9));
       const audible=rms>(parts.length||more?threshold*0.68:threshold)&&peak>0.008;
+      if(activity||adaptive){
+        const voice=audible&&rms>=threshold&&voiceLike(samples,rms);
+        run=voice?run+1:0;unvoiced=voice?0:unvoiced+1;
+        if(voice)voiced++;
+        if(run>=5)hint(true);
+        else if(unvoiced>=25)hint(false);
+      }
       if(parts.length||more){
         parts.push(samples);
+        span++;
+        if(audible&&quiet>=7)hesitated=true;
         quiet=audible?0:quiet+1;
-        if(quiet>=tail)send(false);
+        // 只缩短连贯、清晰的短句。长句、犹豫停顿和手动设定均保留完整等待时间。
+        const short=adaptive&&!more&&!hesitated&&span-quiet<=36&&voiced>=6&&voiced*2>=span-quiet;
+        if(quiet>=(short?18:tail))send(false);
         else if(parts.length>=maxFrames)send(true);
       }else{
         before.push(samples);
         if(before.length>lead)before.shift();
-        if(!audible)floor=floor*0.97+rms*0.03;
+        if(!audible){floor=floor*0.97+rms*0.03;voiced=0;}
         attack=audible?attack+1:0;
-        if(attack>=3){parts=before;before=[];}
+        if(attack>=3){parts=before;before=[];span=attack;}
       }
     }
     return buffer=>{
@@ -65,7 +98,8 @@
             // Main-thread delivery can lag the audio clock in a background tab.
             if(data.timed)packet.clock=currentTime;
             this.port.postMessage({...packet,epoch:data.epoch},[packet.pcm]);
-          },data.asrPauseMs):null;
+          },data.asrPauseMs,data.autoPause,data.activity?
+            talking=>this.port.postMessage({talking,epoch:data.epoch,clock:currentTime}):null):null;
         };
       }
       process(inputs){
@@ -76,13 +110,22 @@
     });
     return;
   }
-  async function microphone(ctx,stream,send,error,asrPauseMs,boundary){
+  async function microphone(ctx,stream,send,error,asrPauseMs,boundary,{autoPause=false,activity}={}){
     let node,push,epoch=0,on=false,closed=false,serial=0,phrase=0,waiting=0;
+    let talking=false;
+    function hint(next){
+      if(talking===next)return;
+      talking=next;activity?.(next);
+    }
     let abort=new AbortController(),flight=Promise.resolve();
     const source=ctx.createMediaStreamSource(stream),silent=ctx.createGain();
     silent.gain.value=0;
     function queue(data){
       if(!on||closed||data.epoch!==epoch)return;
+      if(typeof data.talking==='boolean'){
+        if(!data.talking||!(ctx.currentTime-data.clock>.3))hint(data.talking);
+        return;
+      }
       if(waiting>=3){error('slow');return;}
       const seq=++serial;
       if(!data.continuing)phrase=seq;
@@ -116,11 +159,11 @@
     function enable(next){
       if(closed||next===on)return;
       on=next;epoch++;
-      if(!on){abort.abort();abort=new AbortController();}
-      if(node.port)node.port.postMessage({on,epoch,asrPauseMs,timed:!!boundary});
-      else push=on?segmenter(ctx.sampleRate,data=>queue({...data,epoch}),asrPauseMs):null;
+      if(!on){hint(false);abort.abort();abort=new AbortController();}
+      if(node.port)node.port.postMessage({on,epoch,asrPauseMs,timed:!!boundary,autoPause,activity:!!activity});
+      else push=on?segmenter(ctx.sampleRate,data=>queue({...data,epoch}),asrPauseMs,autoPause,activity&&hint):null;
     }
-    return {enable,get busy(){return waiting>0;},close(){
+    return {enable,get busy(){return talking||waiting>0;},get talking(){return talking;},close(){
       if(closed)return;
       enable(false);closed=true;abort.abort();
       if(node.port){node.port.onmessage=null;node.port.close();}

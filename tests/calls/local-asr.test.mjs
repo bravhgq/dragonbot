@@ -137,7 +137,7 @@ test('the audio worklet ignores silence and clicks, discards a muted partial wor
 
 // Test the page's enable/disable path as well as the processor running in
 // its own realm. The fallback is used by some embedded mobile browsers.
-async function browserMic(worklet,asrPauseMs,boundary){
+async function browserMic(worklet,asrPauseMs,boundary,options){
   const window={},packets=[];
   const channel={connect(){},disconnect(){}};
   let push;
@@ -166,13 +166,41 @@ async function browserMic(worklet,asrPauseMs,boundary){
   runInNewContext(micScript,{window,AudioWorkletNode:window.AudioWorkletNode,AbortController,performance});
   const mic=await window.AstraLocalMic(ctx,{},(pcm,entry)=>{
     packets.push({...entry,bytes:pcm.byteLength});
-  },reason=>assert.fail(reason),asrPauseMs,boundary);
+  },reason=>assert.fail(reason),asrPauseMs,boundary,options);
   mic.enable(true);
-  const feed=(frames,volume=0)=>push(new Float32Array(frames*320).fill(volume));
+  const feed=(frames,volume=0)=>push(typeof volume==='function'?Float32Array.from({length:frames*320},(_,i)=>volume(i)):
+    new Float32Array(frames*320).fill(volume));
   return {mic,packets,feed};
 }
 
 for(const worklet of [true,false]){
+  test((worklet?'Worklet':'兼容模式')+' 仅在持续发声时提示降音，短句自动断句且尊重显式停顿',async()=>{
+    const vowel=i=>.03*Math.sin(2*Math.PI*i/80);
+    for(const [autoPause,ms,frames] of [[true,600,18],[false,600,30],[false,420,21],[false,1000,50]]){
+      const hints=[],ends=[];
+      const {mic,packets,feed}=await browserMic(worklet,ms,(_,ms)=>ends.push(ms),{autoPause,activity:v=>hints.push(v)});
+      feed(2,vowel);feed(15);feed(8,i=>i%2?.3:-.3);feed(8,.05);
+      assert.deepEqual(hints,[]);
+      mic.enable(false);mic.enable(true);
+      feed(4,vowel);assert.deepEqual(hints,[]);
+      feed(1,vowel);assert.deepEqual(hints,[true]);assert(mic.talking);
+      assert.equal(packets.length,0);
+      feed(10,vowel);feed(frames-1);assert.deepEqual(ends,[]);
+      feed(1);await wait(0);
+      assert.deepEqual(ends,[frames*20]);assert.deepEqual(hints,[true,false]);
+      assert.equal(packets.length,1);
+      feed(8,vowel);mic.enable(false);assert.deepEqual(hints,[true,false,true,false]);
+      mic.enable(true);feed(35);await wait(0);assert.equal(packets.length,1);
+      mic.close();
+    }
+  });
+  test((worklet?'Worklet':'兼容模式')+' 长句和中途犹豫保留完整静音等待',async()=>{
+    const vowel=i=>.04*Math.sin(2*Math.PI*i/80),ends=[];
+    const {mic,feed}=await browserMic(worklet,600,(_,ms)=>ends.push(ms),{autoPause:true});
+    feed(48,vowel);feed(29);assert.deepEqual(ends,[]);feed(1);
+    feed(12,vowel);feed(12);feed(10,vowel);feed(29);assert.deepEqual(ends,[600]);feed(1);
+    assert.deepEqual(ends,[600,600]);mic.close();
+  });
   test((worklet?'worklet':'fallback')+' honors the selected silence interval and restores it after unmuting',async()=>{
     for(const [ms,frames] of [[undefined,30],[0,30],[6000,30],[100,5],[420,21],[601,31],[800,40],[5000,250]]){
       const {mic,packets,feed}=await browserMic(worklet,ms);
@@ -382,6 +410,7 @@ test('the invitation pins its CPU decoder and timing through check, warm and ans
     const result=await f.json('check',f.auth);
     assert(result.asrReady);
     assert.equal(result.asrPauseMs,ms);
+    assert.equal(!!result.autoPause,ms===600);
     assert(!Object.hasOwn(result,'senseLanguage'));
     assert(!Object.hasOwn(result,'asrModel'));
     await f.start(false);
@@ -450,6 +479,28 @@ test('local session accepts only encrypted microphone input, authenticates each 
   f.instance.stop();
   assert(f.workers[0].closed);
   assert.deepEqual(f.commits,[[{user:f.asked[0].question,assistant:answer.zh}]]);
+});
+test('DeepSeek 本地日语通话按邀请固定字幕，原文模式保留内部双语校验和中文记忆',async t=>{
+  for(const original of [false,true]){
+    const settings={captionModel:original?'off':'auto'};
+    const f=await fixture(t,{subscription:false,localService:'deepseek',callTuning:()=>settings});
+    settings.captionModel=original?'auto':'off';
+    f.request.captionModel=settings.captionModel;
+    await f.start();
+    assert.equal((await f.play()).zh,original?'もしもし。……ふふ、待ってたよ。':'喂？……呵呵，等你呢。');
+    f.words.push('出门玩吗？','几点出发？');
+    assert(await f.hear(1));
+    const answer=await f.play();
+    assert.equal(answer.zh,original?'いいよ、海に行こう。':'好啊，去海边吧。');
+    if(original)assert.doesNotMatch(JSON.stringify(answer),/好啊，去海边吧/);
+    assert(await f.hear(2));
+    const reply=await f.next('speak');
+    await f.ack(reply.id,'skipped');
+    const played=[{user:'出门玩吗？',assistant:'好啊，去海边吧。'}];
+    assert.deepEqual(f.asked[1].history,played);
+    assert.deepEqual(f.asked[1].callTimeline,played);
+    f.instance.stop();assert.deepEqual(f.commits,[played]);
+  }
 });
 test('local ASR keeps one caption through a cancelled draft, fresh deltas and one remembered reply',async t=>{
   const asked=[];
@@ -641,13 +692,21 @@ test('a subscription call with API chat retrieves a past conversation, uses the 
   const turns=[{user:'我的蓝伞落在书店了。',assistant:'那就去书店找。'},
     ...Array.from({length:240},(_,i)=>({user:'第'+i+'天的旅行，山坡上的花开了。',assistant:'带上相机吧。'})),
     {user:'密码是极光山丘',assistant:'好。'}];
-  let hooks;
+  let hooks,saved;
   const bot=createDialogue({owner:'fixture',report:()=>{},
-    openStorage:()=>({load:()=>({...initial(Date.now()),turns,notes:[],webMode:'off'}),save(){}}),
+    openStorage:()=>({load:()=>saved??{...initial(Date.now()),turns,notes:[],webMode:'off'},save(next){saved=structuredClone(next);}}),
     send:()=>assert.fail('unexpected QQ message'),search:()=>assert.fail('unexpected web search'),
     voiceFactory:h=>{hooks=h;return {stop(){}};},recall:createRecall({loadEncoder:async()=>{throw Error('no BGE');}}),
     ask:(history,line,ctx)=>answer('',history,line,ctx)});
   bot.localReady('paused');t.after(()=>bot.disconnect());
+  assert.equal(bot.configure('captionModel','gpt-6-luna'),'invalid');
+  for(const choice of ['off','auto','off']){
+    assert.equal(bot.configure('captionModel',choice),'ok');
+    assert.equal(hooks.callTuning().captionModel,choice);
+    assert.equal(saved.captionModel,choice);
+  }
+  bot.disconnect();bot.localReady('paused');
+  assert.equal(hooks.callTuning().captionModel,'off');
   const delegate=forCall(hooks.delegate);
   const opts={question:'还记得我的蓝伞落在哪里了吗？',history:[],alive:()=>true,hybrid:true,language:'ja',
     subscriptionView:'画面中央有一块橙色的牌子。',screen:true};

@@ -14,6 +14,37 @@ const chunk=(ms,value=1234)=>{
   return samples.toString('base64');
 };
 
+test('本地 PCM 校验后提前请求下一包，丢包或处理失败按已确认游标重试',async()=>{
+  const poll=client.slice(client.indexOf('async function pollLocal('),client.indexOf('async function pollReactions('));
+  const order=[];
+  let attempts=0;
+  const env={serial:1,mode:()=>'active',hybrid:true,localAsr:true,control:'test',rx:0,relayKey:{},TextDecoder,
+    bytes64:v=>v,aad:v=>v,pendingRead:null,
+    setTimeout:fn=>fn(),voiceStatus(){},finish:()=>assert.fail('unexpected end'),
+    async post(path,{after}){
+      assert.equal(path,'next');
+      order.push('read'+after);
+      if(++attempts===1)throw Error('network');
+      if(attempts>6)throw Object.assign(Error('loop'),{status:403});
+      env.pendingRead={abort(){order.push('cancel');}};
+      return {seq:after+1,packet:{box:after+1}};
+    },
+    crypto:{subtle:{async decrypt(opts,_key,id){
+      assert.equal(opts.additionalData,'reply:'+id);order.push('verify'+id);
+      if(attempts===2)throw Error('bad packet');
+      return Buffer.from(JSON.stringify({type:'pcm',id,done:id===2}));
+    }}},
+    handleLocal({id}){
+      order.push('process'+id);
+      if(attempts===4)throw Error('retry');
+      if(id===2)env.hybrid=false;
+    }};
+  await runInNewContext(poll+'\npollLocal(1)',env);
+  assert.equal(env.rx,2);
+  assert.deepEqual(order,['read0','read0','verify1','read0','verify1','read1','process1','cancel',
+    'read0','verify1','read1','process1','verify2','process2']);
+});
+
 function phone({state='running',ack={accepted:true}}={}){
   const nodes=[],events=[],taps=[],meters=[],captions=[],animation=[],stats=[];
   const ctx={
@@ -24,7 +55,7 @@ function phone({state='running',ack={accepted:true}}={}){
     async decodeAudioData(){return {duration:.24};},
     createGain(){
       const ramp=[];
-      return {connect(){},disconnect(){this.off=true;},ramp,gain:{
+      return {connect(){},disconnect(){this.off=true;},ramp,gain:{value:1,cancelScheduledValues(){},
         setValueAtTime:(v,t)=>ramp.push([v,t]),linearRampToValueAtTime:(v,t)=>ramp.push([v,t])}};
     },
     createBuffer(channels,n,rate){
@@ -107,6 +138,28 @@ test('Breeze interruption retires all sources and ignores late chunks, callbacks
     assert.ok(f.nodes[0].bus.off&&!f.nodes[2].bus.off);
     assert.deepEqual(f.events,[['began','a'],['began','b']]);
     assert.equal(f.env.playingId,'b');
+  }
+});
+
+test('本地起声只降音，识别否决后恢复音量，确认打断时从当前电平淡出',async()=>{
+  for(const streaming of [true,false]){
+    const f=phone();
+    Object.assign(f.env,{localAsr:true,liveLocal:false,micBridge:{talking:false}});
+    if(streaming)f.send(0,[chunk(500)]);
+    else f.handle({type:'speak',id:'a',end:1,sound:chunk(500)},1);
+    await tick();
+    const node=f.nodes[0],bus=node.bus;
+    f.env.duckSpeech(true);
+    assert.deepEqual(bus.ramp,[[1,0],[.32,.035]]);
+    bus.gain.value=.32;
+    f.advance(.05);f.env.duckSpeech(false);
+    assert.deepEqual(bus.ramp.at(-1),[1,.05+.28]);
+    assert.equal(node.stopped,undefined);
+    assert.deepEqual(f.events,[['began','a']]);
+    f.handle({type:'listening'},1);
+    assert.deepEqual(bus.ramp.slice(-2),[[.32,.05],[0,.05+.005]]);
+    assert.equal(node.stopAt,.05+.005);
+    assert.deepEqual(f.events,[['began','a']]);
   }
 });
 

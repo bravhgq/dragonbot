@@ -7,6 +7,7 @@ import {createBili,noticeOf,postText,socialLimit} from '../../src/bilibili/bili.
 import {createDialogue} from '../../src/chat/dialogue.mjs';
 import {biliModel} from '../../src/chat/model.mjs';
 import {looksSecret,initial} from '../../src/memory/memory.mjs';
+import {createSearch} from '../../src/search/search.mjs';
 
 const bvid='BV1pGnn67EC2',aid=101,mid=42;
 const account={SESSDATA:'mock-session-test',bili_jct:'0123456789abcdef0123456789abcdef',DedeUserID:String(mid)};
@@ -369,7 +370,7 @@ test('proactive share keeps QQ daily/inactivity limits, no follow-up, and no pub
   assert.equal(x.db().biliLog[0].shared,true);
   x.z.next(2*3600000);await x.bot.tick();assert.equal(x.messages.length,1);
   assert.equal(x.z.posts.length,0);
-  for(const base of [{waiting:true},{pushed:6},{lastPush:start-15*minute},{browseEnabled:false},{biliSharing:false},{biliEnabled:false},{browsed:3},{webMode:'manual'},{webMode:'off'}]){
+  for(const base of [{waiting:true},{pushed:6},{lastPush:start-15*minute},{browseEnabled:false},{biliSharing:false},{biliEnabled:false},{browsed:6},{webMode:'manual'},{webMode:'off'}]){
     const y=chat(base);await y.bot.tick();
     assert.equal(y.z.jobs.length,0);assert.equal(y.z.reads.length,0);
   }
@@ -404,6 +405,47 @@ test('Exa discovery receives a public topic only, and revalidates picks against 
   assert.equal(q.length,1);
   await assert.rejects(r.run('pick',{keyword:'姓名 test@example.org',allowExa:true}),{kind:'keyword'});
   assert.equal(q.length,1);
+});
+test('DeepSeek 按站点找视频，保留分 P，只信 B 站接口核对过的 BV 和标题',async()=>{
+  const requests=[];
+  const exa=createSearch({deepseekKey:'offline',send:async(url,options)=>{
+    requests.push(JSON.parse(options.body));
+    return Response.json({results:[
+      {url:'https://www.bilibili.com.bad.org/video/'+bvid,title:'假网站',summary:'完整摘要也不能改变域名。'},
+      {url:'https://www.bilibili.com/read/cv123',title:'非视频',summary:'专栏里有一个链接 '+canonical},
+      {url:canonical+'?p=2&share_source=test',title:'与源站标题不一样',summary:'这是公开检索结果中的内容。'}
+    ]});
+  },exa:{available:()=>false}});
+  const z=fixture({video:{pages:[{cid:700},{cid:701,part:'第二段'}]}});
+  const reader=createReader({io:z.io,exa,model:z.model,now:z.now});
+  const job={context:[{user:'PRIVATE_CHAT'}],topic:'机器人',keyword:'机器龙',allowExa:true};
+  const answer=await reader.run('pick',job);
+  assert.equal(requests.length,1);assert.match(requests[0].query,/^site:www\.bilibili\.com 机器龙/);
+  assert.doesNotMatch(JSON.stringify(requests),/PRIVATE_CHAT|session|owner/i);
+  assert.equal(answer.link.url,canonical+'?p=2');assert.equal(answer.link.title,video.title);
+  assert.equal(z.jobs.length,1);
+  assert.equal(z.reads.find(r=>r.path.includes('videoshot')).params.cid,'701');
+  const mismatch=fixture({video:{bvid:'BV1AoZbY6EmW'}});
+  const bad=createReader({io:mismatch.io,exa,model:mismatch.model,now:mismatch.now});
+  await assert.rejects(bad.run('pick',job),{kind:'missing'});
+  assert.equal(mismatch.jobs.length,0);
+});
+test('私聊主动分享按近期兴趣选固定分区，公开评论仅沿用 Exa，B 站限流时停止',async()=>{
+  const calls=[];
+  const exa={available:()=>true,search:async(...args)=>{calls.push(args);return [];}};
+  const z=fixture({hook:path=>path.includes('ranking')?{list:[]}:undefined});
+  const reader=createReader({io:z.io,exa,model:z.model,now:z.now});
+  const options={context:[{user:'PRIVATE_CHAT 最近又在研究游戏速通'}],allowExa:true};
+  await assert.rejects(reader.run('share',options),{kind:'empty'});
+  assert.equal(z.reads[0].params.rid,4);assert.match(calls[0][0],/游戏/);
+  assert.equal(calls[0][3],false);
+  await assert.rejects(reader.run('comment',options),{kind:'empty'});
+  assert.match(calls[1][0],/AI 创意/);assert.equal(calls[1][3],true);
+  assert.doesNotMatch(JSON.stringify(calls),/PRIVATE_CHAT|研究游戏速通/);
+  const paused=fixture({hook:()=>{throw new BiliError('limited');}});
+  const limited=createReader({io:paused.io,exa,model:paused.model,now:paused.now});
+  await assert.rejects(limited.run('share',options),{kind:'limited'});
+  assert.equal(paused.reads.length,1);assert.equal(calls.length,2);
 });
 test('natural invitations, category cycling and explicit maths pick the intended video',async()=>{
   assert.equal(biliIntent('给我推荐一条关于数学的 B 站视频').kind,'pick');

@@ -3,7 +3,13 @@ import {basename,isAbsolute,join} from 'node:path';
 import {readFileSync,existsSync} from 'node:fs';
 import {sha256} from '../setup/files.mjs';
 
-export const repository='Silverdragon003/dragonbot';
+// 这个发行分支只信任自己的更新源。Git 快进与源码、发行包下载共用此常量。
+export const repository='bravhgq/dragonbot';
+// 防止意外同步上游原版或旧主分支时，将本地更新器换回其他仓库的版本。
+export function checkPackage(pkg){
+  if(pkg?.name!=='astra-qq'||pkg.repository!=='github:'+repository)
+    throw Error('更新包未标明属于 '+repository+'，请确认下载来源，原目录未改动。');
+}
 const api='https://api.github.com/repos/'+repository;
 const hosts=new Set(['api.github.com','codeload.github.com','release-assets.githubusercontent.com',
   'objects.githubusercontent.com','github-releases.githubusercontent.com']);
@@ -59,6 +65,13 @@ export function github(root,{request=fetch,credential=()=>login(root)}={}){
       if(!hosts.has(url.hostname)||url.protocol!=='https:'||url.port||url.username||url.password)
         throw Error('下载地址不属于 GitHub，已停止。');
       const include=url.href===api+path;
+      // GitHub 的源码下载会重定向到 codeload，不允许旧地址把更新转向其他仓库或提交。
+      if(!include&&path.startsWith('/zipball/')){
+        const revision=path.slice('/zipball/'.length);
+        if(url.hostname!=='codeload.github.com'||!['legacy.zip','zip'].some(format=>
+          url.pathname.toLowerCase()==='/'+repository.toLowerCase()+'/'+format+'/'+revision))
+          throw Error('源码下载地址与本仓库提交不符，已停止。');
+      }
       // The source archive API negotiates JSON metadata and then redirects.
       // Only release asset downloads accept octet-stream on the API host.
       const media=include&&!path.startsWith('/releases/assets/')?'application/vnd.github+json':'application/octet-stream';
@@ -86,6 +99,8 @@ export function github(root,{request=fetch,credential=()=>login(root)}={}){
         if(token)continue;
       }
       if(response.status===429||response.headers.get('x-ratelimit-remaining')==='0')throw Error('已达到 GitHub 请求限制，请稍后再试。');
+      if(response.status===404&&path==='/releases/latest')
+        throw Error('无法读取 '+repository+' 的正式发行包。请检查仓库权限或等待发布。源码版可另行下载本仓库的 main 分支，解压到新目录安装。');
       if([401,403,404].includes(response.status))throw Error(missing);
       throw Error('GitHub 请求失败，HTTP '+response.status+'。');
     }

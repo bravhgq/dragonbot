@@ -10,6 +10,7 @@ import {resolve4} from 'node:dns/promises';
 import {localRoot,tunnelExe as exe,tunnelSha256 as checksum} from '../paths.mjs';
 import {defaultDuration,longestDuration,defaultInviteMs,maxInviteMs} from './call-options.mjs';
 import {validFixedRoute,validTunnelToken} from './phone-tunnel.mjs';
+import {usesNgrok,connectNgrok} from './ngrok.mjs';
 
 const self=fileURLToPath(import.meta.url);
 const dir=dirname(exe);
@@ -110,6 +111,9 @@ export async function tunnel({port,signal,onExit,duration=defaultDuration,invite
   signal.throwIfAborted();
   if(fixed){
     if(!validFixedRoute(fixed)||port!==fixed.port)throw Error('invalid route');
+    if(usesNgrok(fixed))return connectNgrok({origin:fixed.origin,signal,onExit,
+      token:fixed.ngrokToken,legacy:fixed.legacyNgrok===true});
+    if(fixed.ngrokToken||fixed.legacyNgrok)throw Error('invalid ngrok route');
     if(fixed.external)return {origin:fixed.origin,stop(){}};
   }
   return new Promise((resolve,reject)=>{

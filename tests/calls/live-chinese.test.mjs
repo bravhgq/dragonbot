@@ -59,8 +59,79 @@ test('real-time Chinese speaks and captions a silent visual event exactly once w
   assert.equal(c.kind,'live-zh');assert.equal(c.version,0);
   c.start();c.start();const m=await read();
   assert.equal(m.zh,'金币不见了！');assert.deepEqual(lines.map(x=>x.line),[m.zh]);
+  assert.equal(Object.hasOwn(m,'liveTiming'),false);
   assert.equal(await c.image({}),false);assert.equal(c.control({action:'camera',on:true,version:1}),false);
   ack(c,m);assert.deepEqual(c.resume(),[]);assert.equal(translations.length,0);
+});
+
+test('中文整句计时区分断句、排队和配音，翻译及字幕等待为零',async t=>{
+  let now=100;
+  t.mock.method(performance,'now',()=>now);
+  const speech=Promise.withResolvers();
+  const {c,read,translations}=local(t,{timing:true,voice:{close(){},speak(){return speech.promise;}}});
+  c.output(fragment(1,'我看'));
+  now+=43;c.output(fragment(2,'到了。'));
+  now+=35;c.start();
+  now+=191;speech.resolve(audio);
+  const m=await read();
+  assert.deepEqual(m.liveTiming,{collectMs:43,queueMs:35,translateMs:0,ttsMs:191,captionMs:0});
+  assert.deepEqual(translations,[]);
+});
+
+test('中文流式计时在首个音频块到达时确定，后续音频和整句完成不会覆盖首包耗时',async t=>{
+  let now=100,emit;
+  t.mock.method(performance,'now',()=>now);
+  const speech=Promise.withResolvers();
+  const voice={model:'breeze-int4',close(){},stream(line,tone,signal,push){emit=push;return speech.promise;}};
+  const {c}=local(t,{timing:true,streaming:true,voice});
+  c.start();
+  c.output(fragment(1,'今天'));
+  now+=64;c.output(fragment(2,'天气真好。'));
+  now+=207;emit(Buffer.alloc(12000).toString('base64'));
+  const first=await c.poll(0);
+  const stats={collectMs:64,queueMs:0,translateMs:0,ttsMs:207,captionMs:0};
+  assert.equal(first.value.done,false);
+  assert.deepEqual(first.value.liveTiming,stats);
+  now+=70;emit('AQI=');
+  now+=100;speech.resolve({duration:250});await tick();
+  const remaining=await c.poll(first.seq);
+  assert.equal(remaining.value.done,true);
+  assert.equal(Object.hasOwn(remaining.value,'liveTiming'),false);
+  assert.deepEqual((await c.poll(0)).value.liveTiming,stats);
+});
+
+test('中文片段结束时保留开头的语气词和句后半个词，等下一段合并配音',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {c,lines}=local(t,{settleMs:720,timing:true});
+  c.start();
+  c.output(fragment(1,'嗯，'));c.finishOutput();
+  assert.equal(lines.length,0);
+  c.output(fragment(2,'我看到了。宝'));c.finishOutput();await tick();
+  t.mock.timers.tick(800);await tick();
+  assert.deepEqual(lines.map(s=>s.line),['嗯，我看到了。']);
+  c.output(fragment(6,'藏在那边！'));await tick();
+  assert.deepEqual(lines.map(s=>s.line),['嗯，我看到了。','宝藏在那边！']);
+});
+
+test('中文回复首个五字短句遇逗号即配音，问候、短语气词和数字继续等待',async t=>{
+  const {c,lines,read}=local(t,{settleMs:720});
+  c.start();c.listen(fragment(1,'什么颜色？'));
+  c.output(fragment(2,'天是蓝色的'));assert.equal(lines.length,0);
+  c.output(fragment(3,'，'));
+  const first=await read();
+  assert.equal(first.zh,'天是蓝色的，');
+  c.output(fragment(4,'风也是暖的，'));await tick();
+  assert.equal(lines.length,1);
+  c.output(fragment(5,'真好。'));await tick();
+  assert.equal(lines.at(-1).line,'风也是暖的，真好。');
+  for(const phrase of ['好呀，','我觉得吧，','一共花了约1,','ABCDE,']){
+    const sample=local(t,{settleMs:720});
+    sample.c.start();sample.c.listen(fragment(1,'说说看。'));sample.c.output(fragment(2,phrase));
+    assert.equal(sample.lines.length,0);
+  }
+  const greeting=local(t,{settleMs:720});
+  greeting.c.start();greeting.c.output(fragment(1,'你终于来啦，'));
+  assert.equal(greeting.lines.length,0);
 });
 
 test('Mandarin starts with a full clause, pre-renders the next and remembers only played words',async t=>{
@@ -142,6 +213,7 @@ test('Mandarin PCM plays a prefix, prefetches one clip and commits each finished
   const first=await c.poll(0);
   assert.equal(first.value.type,'pcm');
   assert.equal(first.value.zh,'看到了。');
+  assert.equal(Object.hasOwn(first.value,'liveTiming'),false);
   assert.equal(first.value.done,false);
   assert.equal(jobs.length,1);
   const id=first.value.id;

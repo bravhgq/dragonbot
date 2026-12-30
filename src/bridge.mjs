@@ -2,6 +2,7 @@ import {installCompanion,companion,contextPolicy,profileDir} from './companion.m
 import {configureProvider,forCall,request} from './chat/provider.mjs';
 import {describeFrame} from './subscription/text.mjs';
 import {checkSubscription,closeSubscriptions} from './subscription/codex.mjs';
+import * as subscriptionClient from './subscription/codex.mjs';
 import {loadAvatar} from './calls/avatar.mjs';
 import {judgeReaction} from './calls/aux-reaction.mjs';
 import {createBili} from './bilibili/bili.mjs';
@@ -11,6 +12,7 @@ import { createInterface } from 'node:readline';
 import { createCalls } from './calls/live.mjs';
 import {openPhoneSettings,phoneControl} from './calls/phone-tunnel.mjs';
 import {probeFixed} from './calls/live-tunnel.mjs';
+import {quickStandby} from './calls/quick-standby.mjs';
 import {openAvatarStudio} from './calls/avatar-studio.mjs';
 import { readSilver,readFrost,readSugar } from './calls/voice-settings.mjs';
 import {nativeStudio} from './calls/native-studio.mjs';
@@ -24,7 +26,7 @@ import {changedRoutes,modelFor} from './calls/tts-models.mjs';
 import {styleMenu} from './calls/voice-styles.mjs';
 import {callRanges,captionMenu} from './calls/call-options.mjs';
 import { createDialogue } from './chat/dialogue.mjs';
-import { createExa } from './search/exa.mjs';
+import {createSearch} from './search/search.mjs';
 import { answer,searchWeb,readExa,composeSearch,composeInvite,countInput,summarize,reviewCall,biliModel } from './chat/model.mjs';
 import { sendQQ } from './chat/replies.mjs';
 import {createVoiceReplies} from './chat/voice-reply.mjs';
@@ -32,7 +34,6 @@ import { readPictures } from './chat/vision.mjs';
 import { createRecall } from './memory/recall.mjs';
 import { companionScope,openVault } from './memory/vault.mjs';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
 import {dataRoot} from './paths.mjs';
 
 // The only stdout reader is the GUI. No message text or exception bodies are logged.
@@ -42,7 +43,7 @@ delete process.env.OPENAI_API_KEY;
 const recall=createRecall();
 let bot, endScan, configure, editMemory, localCall, localBili, disconnect, refreshRvc, active=false, memoryKey, testOnce=false, liveOnce=false;
 const sharedRoot=dataRoot();
-let folder=sharedRoot,pendingLogin,pendingChoices,confirmBinding=false,subscriptionCatalog;
+let searchKey='',folder=sharedRoot,pendingLogin,pendingChoices,confirmBinding=false,subscriptionCatalog;
 let studio,native,phone,voiceLibrary,importVoice,reloadVoices,voiceChanges,voiceReplies,changeQQ,closing=false;
 const input=createInterface({input:process.stdin,terminal:false});
 const fatal=()=>{emit('failed');setTimeout(()=>process.exit(1),200);};
@@ -90,9 +91,18 @@ async function bind(){
     onFailure:()=>emit('badScan')
   },{displayQrCodeToConsole:false});
 }
+let standby,qqReady=false;
+function syncStandby(){
+  if(!standby)return;
+  let quick=false;
+  try{quick=phone?.standby()===true;}catch{}
+  standby.set(qqReady&&quick&&!closing);
+}
 function startProfile(login){
   let scope,calls,uploadQQVoice;
-  const exa=createExa();
+  // 按伙伴设置预热，只有绑定 QQ 在线且明确勾选临时隧道预热时才创建外网入口。
+  if(login)standby=quickStandby();
+  const exa=createSearch({deepseekKey:searchKey,folder:sharedRoot});
   const bili=createBili({
     exa,model:job=>biliModel(key,job),
     open:()=>openVault(folder,memoryKey,'bili-account:'+scope.app,scope.owner),
@@ -144,27 +154,30 @@ function startProfile(login){
       describe:forCall((jpeg,screen,signal,context)=>describeFrame(jpeg,screen,signal,context,
         (payload,options)=>request(key,payload,options))),
       delegate:forCall(hooks.delegate),translate:companion.localAsr?undefined:forCall(hooks.translate),
-      phoneRoute:()=>phone.route(),prewarm:true,residentSpeech:voiceReplies,
+      phoneRoute:()=>phone.route(),prewarm:true,residentSpeech:voiceReplies,standby,
       voiceStreaming:id=>priorVoices.find(clip=>clip.id===id)?.breezeStreaming!==false,
       companionName:companion.name,avatar:()=>loadAvatar(undefined,companion.avatar),
       ...(!companion.legacy?{artwork:()=>null}:{}),
       onStatus:(phase,url,local,expiresAt)=>{
       if(phase==='opening')native?.cancel();
+      if(phase==='opening'&&companion.callSource==='subscription'&&!companion.localAsr)subscriptionClient.prepareSubscription?.();
       // Only the panel's private pipe receives the loopback capability.
       if(local?.desktop)emit('liveStatus',{phase,desktop:true,video:local.video,...(local.wake?{wake:true}:{}),
         ...(local.portUnavailable?{portUnavailable:true}:{}),...(url?{localUrl:url,expiresAt}:{})});
       else emit('liveStatus',{phase,...(local?.fixed?{fixed:true,phoneIssue:local.phoneIssue}:{}),
         ...(url?{matrix:matrixOf(url),expiresAt}:{})});
     }}),
-    setOwner:id=>{login.userOpenid=id;emit('vault',{login});},
+    setOwner:id=>{login.userOpenid=id;qqReady=!!id;emit('vault',{login});},
     send:(target,txt,seq)=>sendQQ(bot,target,txt,seq),
     openStorage:id=>{
       // With PIN pairing this runs only after the owner has been verified.
       scope=companionScope(folder,memoryKey,companion.id,login?.appId,id);
-      phone=phoneControl({settings:openPhoneSettings(folder,memoryKey,scope.app),probe:probeFixed,
+      phone=phoneControl({settings:openPhoneSettings(folder,memoryKey,scope.app,{legacy:companion.id==='astra'}),probe:probeFixed,
         busy:()=>!!calls?.busy,notify:data=>emit('phoneTunnel',data)});
       void phone.handle({action:'read'});
-      return openVault(folder,memoryKey,scope.app,scope.owner);
+      const storage=openVault(folder,memoryKey,scope.app,scope.owner);
+      if(qqReady)syncStandby();
+      return storage;
     },
     readImages:items=>readPictures(items,{token:()=>bot.api.getToken()}),
     ask:(hist,txt,context)=>answer(key,hist,txt,context),
@@ -188,6 +201,8 @@ function startProfile(login){
   disconnect=dialogue.disconnect;
   function connected(){
     dialogue.ready();
+    qqReady=!!login?.userOpenid;
+    syncStandby();
     if(liveOnce){
       liveOnce=false;
       void dialogue.inviteOwnerOnce().catch(()=>emit('liveDelivery',{delivery:'unconfirmed'}));
@@ -202,9 +217,14 @@ function startProfile(login){
 
   // No QQ imports, connection or QR request on the local-only path. Even
   // when QQ is configured, its gateway is never a prerequisite for Live.
-  let transport=0;
-  const offline=reason=>login.userOpenid?dialogue.localReady(reason):emit(reason);
-  async function setQQ(enabled){
+  let transport=0,retryLogin;
+  const offline=reason=>{
+    qqReady=false;
+    syncStandby();
+    return login.userOpenid?dialogue.localReady(reason):emit(reason);
+  };
+  async function setQQ(enabled,delay=5000){
+    clearTimeout(retryLogin);
     const epoch=++transport;
     const current=()=>!closing&&epoch===transport;
     const old=bot;
@@ -232,6 +252,16 @@ function startProfile(login){
     }catch(e){
       if(current()){
         transport++;
+        // 启动时网络可能尚未就绪。只重试网络错误和网关暂时不可用，不重试凭据错误或封禁。
+        if(login.userOpenid&&e?.code!=='GATEWAY_FATAL_CLOSE'&&
+           /^(?:Network error getting access_token:|Token fetch failed: HTTP 50[234]\b)/.test(e?.message??'')){
+          const generation=transport;
+          offline('retry');
+          retryLogin=setTimeout(()=>{
+            if(!closing&&generation===transport)void setQQ(true,Math.min(delay*2,60000));
+          },delay).unref();
+          return;
+        }
         offline(e?.code==='GATEWAY_FATAL_CLOSE'?'blocked':'badLogin');
       }
     }
@@ -294,6 +324,7 @@ input.on('line',async line=>{
     if(item?.type==='phoneTunnel'){
       if(phone)await phone.handle(item);
       else emit('phoneTunnel',{result:'offline'});
+      syncStandby();
       return;
     }
     if(line.length>160)return;
@@ -339,6 +370,7 @@ input.on('line',async line=>{
   const {login}=config;
   try{
     installCompanion(config.profile);
+    if(config.enableDeepSearch===true)searchKey=config.deepseekKey??'';
     folder=profileDir(folder,companion.id);
     const transcripts=new Map([...breezeTranscripts(breezeInt4Home()),...breezeTranscripts(breezeHome())]);
     voiceLibrary=openReferenceLibrary(sharedRoot,transcripts,voicePaths);
@@ -362,7 +394,7 @@ input.on('line',async line=>{
   // A missing CLI must not prevent a separate API call connection starting.
   const liveSubscription=companion.callSource==='subscription'&&!companion.localAsr;
   await Promise.all([recall.warm(),companion.chatSource==='subscription'||liveSubscription?
-    checkSubscription({chatOnly:true}).then(catalog=>{
+    checkSubscription({chatOnly:true,captionPicker:liveSubscription,keepReady:!!login?.userOpenid&&!login.paused&&config.scan!==true}).then(catalog=>{
       subscriptionCatalog=catalog;
       if(companion.chatSource==='subscription')configureProvider(config.customKey,catalog,config.deepseekKey);
     }):undefined]);
@@ -375,6 +407,7 @@ input.on('line',async line=>{
 });
 input.on('close',()=>{
   closing=true;
+  standby?.set(false);
   phone?.cancel();
   native?.close();
   studio?.close();

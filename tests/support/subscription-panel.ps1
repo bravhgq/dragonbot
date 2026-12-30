@@ -501,6 +501,31 @@ try{
     }
 }
 
+
+# 非默认伙伴只用订阅也能明确开启搜索。仅向私有启动管道提供密钥。
+Open-CompanionEditor $whale.id $true
+$uiCompanionChatSource.SelectedValue='subscription'
+Invoke-Button $uiCompanionLiveQuick
+Complete-CompanionLookup
+if($uiCompanionDeepSearch.IsChecked -or $uiCompanionDeepCredentials.Visibility -ne 'Collapsed'){throw '搜索需要单独授权'}
+$uiCompanionDeepSearch.IsChecked=$true
+Invoke-Button $uiCompanionDeepSearch
+if($uiCompanionDeepCredentials.Visibility -ne 'Visible' -or !$script:profileDirty){throw '无法设置独立搜索密钥'}
+$uiCompanionUseDeepLocal.IsChecked=$false
+$uiCompanionDeepKey.Password='separate-fixture'
+$cfg=$script:profileDraft.PSObject.Copy()
+if(!(Save-RouteSettings $cfg) -or !$cfg.enableDeepSearch -or $cfg.deepseekKey -ne 'separate-fixture' -or $cfg.useDeepLocal){throw '未按伙伴保存搜索密钥'}
+if($cfg.chatSource -ne 'subscription' -or $cfg.callSource -ne 'subscription' -or $cfg.auxSource -ne 'subscription' -or $cfg.localAsr){throw '独立搜索改变了模型路由'}
+$pub=Get-CompanionPublicSettings $cfg
+if($pub.ContainsKey('deepseekKey') -or $pub.ContainsKey('enableDeepSearch')){throw '搜索配置进入公共模型设置'}
+$uiCompanionDeepSearch.IsChecked=$false
+Invoke-Button $uiCompanionDeepSearch
+if(!(Save-RouteSettings $cfg) -or $cfg.enableDeepSearch -or $uiCompanionDeepCredentials.Visibility -ne 'Collapsed'){throw '无法关闭独立搜索'}
+Invoke-Button $uiCompanionDeepQuick
+if($uiCompanionDeepSearch.IsChecked -or $uiCompanionDeepCredentials.Visibility -ne 'Visible'){throw '切换通话预设改变了搜索授权'}
+if(!(Save-RouteSettings $cfg) -or $cfg.chatSource -ne 'subscription' -or $cfg.callSource -ne 'deepseek' -or $cfg.auxSource -ne 'deepseek' -or !$cfg.localAsr){throw '通话预设未生效'}
+$script:profileDirty=$false
+
 # A local greeting should not reconnect QQ, switch the active companion or
 # overwrite a transient status such as "thinking".
 function Show-CompanionPanel {throw 'greeting edit restarted a worker'}

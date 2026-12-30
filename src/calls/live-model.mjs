@@ -2,7 +2,7 @@ import {companion} from '../companion.mjs';
 import {apiRoute,networkError,networkFailure} from '../subscription/network.mjs';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as wait} from 'node:timers/promises';
-import {persona} from '../chat/persona.mjs';
+import {persona,continuityRule} from '../chat/persona.mjs';
 import {voicePersona} from './voice-settings.mjs';
 import {adjustGain,nativeOutput,voiceDirection} from './native-voice.mjs';
 import {liveInput,liveInputBudget,estimatedInput,spokenPair,safeCallText as safe} from './live-context.mjs';
@@ -47,7 +47,7 @@ export function liveSession(context={},localMode=false,{avatarMode,customAvatar,
   const instructions=[
     identity,
     '现在是实时语音通话。沿用上面的身份和关系，通话时按下面的语音人格来表达。',
-    voicePersona().replaceAll('普通话',spoken),
+    voicePersona().replaceAll('普通话',spoken),continuityRule,
     !companion.legacy?(liveJa?'相手の中国語を聞き、自然な日本語だけで話す。上記の人物設定を守る。':'说自然的普通话，沿用你的性格。'):
     liveJa?'あなたは銀竜のアストラ。中国語の話を聞き、必ず自然な日本語だけで話す。私は「私」、相手は「君」。親しい相手に少しだけ得意げに、困っていたら優しく。':
     `你是银龙 Astra，用自然的${spoken}和熟悉的人聊天。声音清冷轻柔，像在他身旁轻声说话，尾音里藏一点笑。逗他时得意，真有事就护着他。`,

@@ -8,7 +8,7 @@ import {sha256} from '../../scripts/setup/files.mjs';
 import {update,stageDependencies} from '../../scripts/update.mjs';
 import {applyArchive,installation,planArchive,unpack,workspace} from '../../scripts/update/archive.mjs';
 import {commands,gitUpdate} from '../../scripts/update/git.mjs';
-import {github,newer} from '../../scripts/update/github.mjs';
+import {github,newer,repository} from '../../scripts/update/github.mjs';
 
 const ok=async()=>true,log=()=>{},old='2.1.0',next='2.2.0',sha='a'.repeat(40);
 const sourceList='scripts/source-files.json',receipt='app/release.json';
@@ -24,7 +24,7 @@ function put(root,name,bytes){
 }
 function fixture(portable,version=old,extra={}){
   const prefix=portable?'app/':'';
-  const pkg={name:'astra-qq',version};
+  const pkg={name:'astra-qq',version,repository:'github:'+repository};
   const files={'启动 DragonBot.cmd':'launch','更新 DragonBot.cmd':'update',
     [prefix+'package.json']:JSON.stringify(pkg),
     [prefix+'package-lock.json']:JSON.stringify({packages:{'':pkg}}),
@@ -112,6 +112,35 @@ test('source updates skip only the repository CI workflow and never take ownersh
   for(const name of ['.github/workflows/Test.yml','.github/workflows/extra.yml','bug和更新.md'])
     assert.throws(()=>plan({...target,[name]:'extra'}));
   assert.throws(()=>unpack(pack({[workflow]:'CI only'},'DragonBot'),true));
+});
+test('源码 ZIP 可以更新根目录维护手册，保留初次更新备份并拒绝覆盖用户后续编辑',async t=>{
+  const root=temp(t),after=fixture(false,next,{'AGENTS.md':'维护手册'});
+  write(root,fixture(false,old,{'AGENTS.md':'旧手册'}));
+  const opts={client:apiFor(after),log,approve:ok,prepare:async()=>[]};
+  assert.equal(await update(root,opts),'updated');
+  unchanged(root,after);
+  const base=join(root,'local/update-backups');
+  assert.equal(readFileSync(join(base,readdirSync(base)[0],'AGENTS.md'),'utf8'),'旧手册');
+  put(root,'AGENTS.md','本机修改');
+  await assert.rejects(update(root,opts),/本机文件有改动/);
+  assert.throws(()=>unpack(pack({'AGENTS.local.md':'额外文件'}),false));
+});
+test('安装包和 Git 快进都拒绝旧上游更新源，旧安装目录本身仍可识别',async t=>{
+  const pkg=JSON.stringify({name:'astra-qq',version:next});
+  for(const portable of [true,false]){
+    const root=temp(t),before=fixture(portable,old),prefix=portable?'app/':'';
+    write(root,before);
+    for(const identity of [pkg,JSON.stringify({name:'astra-qq',version:next,repository:'github:Silverdragon003/dragonbot'})]){
+      const other=fixture(portable,next,{[prefix+'package.json']:identity});
+      assert.throws(()=>planArchive(root,installation(root,portable),pack(other),portable?next:sha),/更新包未标明/);
+    }
+    unchanged(root,before);
+  }
+  const change=gitUpdate(([key,flag,ref])=>({
+    'rev-parse':flag==='--show-prefix'?'':ref==='HEAD'?'b'.repeat(40):sha,remote:'https://github.com/'+repository,branch:'main',
+    'ls-remote':sha,status:'',fetch:'','merge-base':'',diff:'package.json\0',show:pkg
+  })[key]);
+  await assert.rejects(change.apply(assert.fail),/更新包未标明/);
 });
 test('wrong platform, release number, file hashes and partial manifests are rejected',t=>{
   const root=temp(t),files=fixture(true),target=fixture(true,next);
@@ -237,11 +266,54 @@ test('zipball uses the immutable main SHA and JSON media type and caps download 
   await assert.rejects(c.source(await c.main()),/过大/);
   assert.throws(()=>c.source('../other'));
 });
-test('git updater rejects unofficial origins, non-main branches and protected paths',async()=>{
+test('公开源码更新固定使用 Fork 的 main 与同一提交，跨仓库或分支重定向时停止',async()=>{
+  assert.equal(repository,'bravhgq/dragonbot');
+  assert.equal(JSON.parse(readFileSync(new URL('../../package.json',import.meta.url))).repository,'github:'+repository);
+  for(const path of ['bravhgq/dragonbot/legacy.zip/'+sha,'Silverdragon003/dragonbot/legacy.zip/'+sha,
+    'bravhgq/dragonbot/legacy.zip/main','bravhgq/dragonbot/zip/'+('b'.repeat(40))]){
+    const seen=[];
+    const c=github('.',{credential:assert.fail,request:async(url,{headers})=>{
+      assert.equal(headers.Authorization,undefined);
+      seen.push(url.pathname);
+      if(url.hostname==='codeload.github.com')return new Response('zip');
+      assert.equal(url.hostname,'api.github.com');
+      if(url.pathname==='/repos/bravhgq/dragonbot/git/ref/heads/main')return Response.json({object:{sha,type:'commit'}});
+      assert.equal(url.pathname,'/repos/bravhgq/dragonbot/zipball/'+sha);
+      return Response.redirect('https://codeload.github.com/'+path);
+    }});
+    const download=c.source(await c.main());
+    if(path==='bravhgq/dragonbot/legacy.zip/'+sha){
+      assert.equal((await download).toString(),'zip');
+      assert.equal(seen.length,3);
+    }else{
+      await assert.rejects(download,/本仓库提交不符/);
+      assert.equal(seen.length,2);
+    }
+  }
+});
+test('Fork 没有正式发行包时保留旧版并告知用户如何获得源码',async t=>{
+  const root=temp(t),files=fixture(true);
+  write(root,files);
+  const client=github(root,{credential:()=>null,request:async url=>{
+    assert.equal(url.pathname,'/repos/bravhgq/dragonbot/releases/latest');
+    return new Response('',{status:404});
+  }});
+  await assert.rejects(update(root,{log,client,approve:assert.fail}),/正式发行包.*main.*新目录/);
+  unchanged(root,files);
+});
+test('Git 更新器仅允许本 Fork 的标准远程地址，拒绝非 main 分支和受保护路径',async()=>{
   const run=([key])=>({'rev-parse':'',remote:'https://github.com/other/repo',branch:'main'})[key];
-  assert.throws(()=>gitUpdate(run),/官方/);
-  const good='git@github.com:Silverdragon003/dragonbot.git';
-  assert.throws(()=>gitUpdate(args=>args[0]==='remote'?good:args[0]==='branch'?'topic':run(args)),/main 分支/);
+  const good='git@github.com:bravhgq/dragonbot.git';
+  for(const remote of ['https://github.com/other/repo','git@github.com:Silverdragon003/dragonbot.git',
+    'https://github.com/bravhgq/dragonbot-extra','https://github.com.example.org/bravhgq/dragonbot.git',
+    'https://user:private@example.org/bravhgq/dragonbot.git']){
+    assert.throws(()=>gitUpdate(args=>args[0]==='remote'?remote:run(args)),e=>
+      e.message.includes('bravhgq/dragonbot')&&!e.message.includes(remote));
+  }
+  for(const remote of [good,'https://github.com/bravhgq/dragonbot','https://github.com/Bravhgq/DragonBot.git/',
+    'ssh://git@github.com/bravhgq/dragonbot.git']){
+    assert.throws(()=>gitUpdate(args=>args[0]==='remote'?remote:args[0]==='branch'?'topic':run(args)),/main 分支/);
+  }
   const change=gitUpdate(([key,flag,ref])=>({
     'rev-parse':flag==='--show-prefix'?'':ref==='HEAD'?'b'.repeat(40):sha,remote:good,branch:'main',
     'ls-remote':sha,status:'',fetch:'','merge-base':'',diff:'local/config.json\0'
@@ -255,13 +327,13 @@ test('a real isolated Git fast-forward preserves private data, refuses dirty wor
   try{remote(['--version']);}catch{t.skip('Git unavailable');return;}
   const commit=run=>{run(['add','-A']);run(['-c','user.name=Tests','-c','user.email=tests@example.invalid','-c','commit.gpgsign=false','commit','-m','test']);};
   remote(['init','-b','main']);
-  write(upstream,{'.gitignore':'/local/\n/.dragonbot-update-*/\n','README.md':'old'});
+  write(upstream,{'.gitignore':'/local/\n/.dragonbot-update-*/\n','README.md':'old','package.json':fixture(false)['package.json']});
   commit(remote);
   local(['clone',upstream,'.']);
   put(root,'local/settings','private');
   put(upstream,'README.md','new');
   commit(remote);
-  const opts={log,approve:ok,git:args=>args[0]==='remote'?'https://github.com/Silverdragon003/dragonbot.git':local(args)};
+  const opts={log,approve:ok,git:args=>args[0]==='remote'?'https://github.com/bravhgq/dragonbot.git':local(args)};
   assert.equal(await update(root,{...opts,check:true}),'available');
   put(root,'README.md','mine');
   await assert.rejects(update(root,opts),/未提交/);

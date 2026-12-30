@@ -18,7 +18,7 @@ def intro(full):
 4. 想先试打电话，给 Astra 配置可用的 GPT-Live，打开「通话中心」，选「原生」或「订阅原声」再点「语音通话」。
    不用绑定 QQ。通话需要联网、浏览器和麦克风。使用云端服务会消耗对应额度。
    在「通话中心 → 通话设置 → 翻译模型」选择字幕翻译模型。GPT-Live API 默认选「API · GPT-6 Luna」，订阅默认选「订阅 · GPT-6 Luna」。
-   订阅不可用时不会自动切到付费 API。本地识别时锁定为「通话模型」，提示「翻译任务由通话模型完成」。
+   订阅不可用时不会自动切到付费 API。本地识别时可选中文字幕或日语原文，通话模型在同次回复中生成，无需额外翻译请求。
 5. 想用 QQ 私聊，在「QQ」页点「绑定 QQ」，用手机 QQ 扫码。主动聊天、自然连发和 QQ 语音回复也在这一页设置。
 
 声音和形象
@@ -46,7 +46,7 @@ def intro(full):
 
   使用说明见 app\\docs\\使用说明.md。包内资源各有许可，供个人非商业体验。
   分享时保留 app\\NOTICE.txt、app\\licenses 和各组件附带的许可及署名。
-  https://github.com/Silverdragon003/dragonbot'''
+  https://github.com/bravhgq/dragonbot'''
 
 
 def notice(stage, full):

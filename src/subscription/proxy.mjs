@@ -23,10 +23,14 @@ function endpoint(value){
 export const defaultServices=Object.freeze({subscription:true,api:true,deepseek:false,custom:false});
 export function normalizeProxy(input={mode:'auto'}){
   if(!input||typeof input!=='object'||Array.isArray(input)||!Object.hasOwn(input,'mode')||
-    !['auto','manual','off'].includes(input.mode)||Object.keys(input).some(k=>!['mode','address','services'].includes(k))||
+    !['auto','manual','off'].includes(input.mode)||Object.keys(input).some(k=>!['mode','address','services','strictSubscription'].includes(k))||
     (input.mode==='manual'&&!Object.hasOwn(input,'address'))||
     (Object.hasOwn(input,'address')&&typeof input.address!=='string'))invalid();
   const result={mode:input.mode,address:input.mode==='manual'?endpoint(input.address):''};
+  if(Object.hasOwn(input,'strictSubscription')){
+    if(typeof input.strictSubscription!=='boolean')invalid();
+    result.strictSubscription=input.strictSubscription;
+  }
   // Older settings had only mode and address. Never infer an opt-in for
   // local models, DeepSeek or providers using a compatible API.
   if(Object.hasOwn(input,'services')){
@@ -103,10 +107,12 @@ function detected(read){
   }
   return entry.result;
 }
+const localOnly=['localhost','127.0.0.1','::1','[::1]','127.0.0.0/8'];
 export async function resolveProxy(proxy,env,{platform=process.platform,readSystem=windowsSettings}={},service){
-  const {mode,address,services=defaultServices}=normalizeProxy(proxy);
+  const {mode,address,services=defaultServices,strictSubscription}=normalizeProxy(proxy);
+  const strict=service==='subscription'&&strictSubscription===true;
   const disabled=mode==='off'||(service!==undefined&&services[service]!==true);
-  const child={...env},vars={},bypass=new Set(['localhost','127.0.0.1','::1','[::1]','127.0.0.0/8']);
+  const child={...env},vars={},bypass=new Set(localOnly);
   for(const [key,value] of Object.entries(env)){
     if(!/^(?:https?|all|no)_proxy$/i.test(key))continue;
     delete child[key];
@@ -116,7 +122,7 @@ export async function resolveProxy(proxy,env,{platform=process.platform,readSyst
       for(const item of value.split(',').map(s=>s.trim()))if(item)bypass.add(item);
     }else vars[name]=value;
   }
-  if(disabled)return {env:{...child,NO_PROXY:'*'},source:'off'};
+  if(disabled)return strict?{source:'off',blocked:true}:{env:{...child,NO_PROXY:'*'},source:'off'};
   let source='direct';
   if(mode==='manual'){
     vars.HTTP_PROXY=vars.HTTPS_PROXY=vars.ALL_PROXY=address;
@@ -127,6 +133,14 @@ export async function resolveProxy(proxy,env,{platform=process.platform,readSyst
     source=system.source;
     Object.assign(vars,system.vars);
     for(const item of system.bypass||[])bypass.add(item);
+  }
+  if(strict){
+    // 订阅需要同时覆盖 HTTPS 和 WebSocket。禁止环境变量或系统例外将远端服务改为直连。
+    const raw=vars.HTTPS_PROXY||vars.ALL_PROXY||(source==='env'&&vars.HTTP_PROXY);
+    let uri;
+    try{uri=endpoint(raw?.trim().replace(/\/$/,''));}
+    catch{return {source,blocked:true};}
+    return {source,strict:true,env:{...child,HTTP_PROXY:uri,HTTPS_PROXY:uri,ALL_PROXY:uri,NO_PROXY:localOnly.join(',')}};
   }
   return {env:{...child,...vars,NO_PROXY:bypass.has('*')?'*':[...bypass].join(',')},source};
 }

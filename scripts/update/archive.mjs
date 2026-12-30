@@ -3,12 +3,13 @@ import {dirname,join,resolve} from 'node:path';
 import {unzipSync} from 'fflate';
 import {contained,sha256} from '../setup/files.mjs';
 import {ciWorkflow} from '../source.mjs';
+import {checkPackage} from './github.mjs';
 
 const sourceList='scripts/source-files.json',receipt='app/release.json';
 const marker='local/github-source.json';
 const required=['package.json','package-lock.json','desktop/panel.ps1','src/bridge.mjs',
   'scripts/update.mjs','scripts/update.ps1'];
-const sourceRoot=new Set(['.gitattributes','.gitignore','README.md','LICENSE','config.example.json',
+const sourceRoot=new Set(['.gitattributes','.gitignore','README.md','AGENTS.md','LICENSE','config.example.json',
   'package.json','package-lock.json','安装环境.cmd','启动 DragonBot.cmd','更新 DragonBot.cmd']);
 const portableRoot=new Set(['先读我.txt','启动 DragonBot.cmd','安装可选组件.cmd','更新 DragonBot.cmd']);
 const validHash=/^[a-f0-9]{64}$/;
@@ -116,10 +117,12 @@ export function installation(root,portable){
 export function planArchive(root,current,bytes,revision){
   const {portable,previous}=current;
   const files=unpack(bytes,portable);
+  const target=json(files.get(portable?'app/package.json':'package.json'));
+  checkPackage(target);
   if(portable){
     const pkg=json(files.get(receipt));
     if(pkg.product!=='DragonBot'||pkg.version!==revision||pkg.target!=='win32-x64'||
-       json(files.get('app/package.json')).version!==revision)throw Error('发行包版本或平台与 GitHub 不符。');
+       target.version!==revision)throw Error('发行包版本或平台与 GitHub 不符。');
     const expected=hashes(pkg.sha256,true);
     if(files.size!==expected.size+1)throw Error('压缩包和文件清单数量不符。');
     for(const [name,sum] of expected)
@@ -127,7 +130,6 @@ export function planArchive(root,current,bytes,revision){
   }else{
     const entries=list(json(files.get(sourceList)),false);
     if(entries.length!==files.size||entries.some(n=>!files.has(n)))throw Error('源码压缩包与清单不一致。');
-    if(json(files.get('package.json')).name!=='astra-qq')throw Error('项目名称不符。');
   }
   const next=new Map([...files].map(([name,data])=>[name,sha256(data)]));
   const changes=[];

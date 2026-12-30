@@ -95,20 +95,27 @@ function Set-AsrChoices {
             [Windows.Controls.ToolTipService]::SetShowOnDisabled($item,$true)
         }
     }
+    $hint='中文配音用 SenseVoice，日语配音用 Qwen3-ASR 0.6B INT8。'
+    if(!$script:speechEngines.asr){$hint+=' 中文识别需在「安装环境.cmd」选 10 安装。'}
+    if(!$script:speechEngines.qwenAsr){$hint+=' 日语配音需在「安装环境.cmd」选 4 安装识别模型。'}
+    Add-CallChoice $uiAsrModel 'auto' '跟随配音' $hint
+    $item=$uiAsrModel.Items[$uiAsrModel.Items.Count-1]
+    $item.IsEnabled=[bool]($script:speechEngines.asr -or $script:speechEngines.qwenAsr)
+    [Windows.Controls.ToolTipService]::SetShowOnDisabled($item,$true)
 }
 
 function Set-CaptionChoices($choices){
-    $uiCaptionSettings.IsEnabled=!$script:localAsrCall
+    $script:captionLocal=[bool]$script:localAsrCall
     $uiCaptionModel.Items.Clear()
     $script:captionPlaceholder=$null
-    $uiCaptionMethod.Visibility=if($script:localAsrCall){'Collapsed'}else{'Visible'}
     if($script:localAsrCall){
-        Add-CallChoice $uiCaptionModel 'auto' '通话模型' '翻译任务由通话模型完成'
-        $uiCaptionModel.SelectedIndex=0
+        Add-CallChoice $uiCaptionModel 'auto' '通话模型 · 中文字幕' '日语配音显示中文字幕。'
+        Add-CallChoice $uiCaptionModel 'off' '仅原文 · 日语字幕' '日语配音只显示日语原文。'
+        $uiCaptionMethod.Text='日语台词和中文译文由通话模型一次生成，中文用于上下文和可选的通话记忆。两档都不额外调用翻译模型。'
         return
     }
     $usage=if($script:subscriptionCall){'日语配音'}else{'日语配音和原生变声'}
-    $uiCaptionMethod.Text="用于$($usage)的中文字幕。中文配音直接显示原文，不调用翻译模型。"
+    $uiCaptionMethod.Text="选择模型可为$($usage)显示中文字幕。选「关闭翻译」保留原文，中文配音始终显示原文。"
     foreach($entry in $choices){
         Add-CallChoice $uiCaptionModel $entry.id $entry.name $entry.hint
     }
@@ -119,8 +126,10 @@ function Clear-CaptionPlaceholder {
     $script:captionPlaceholder=$null
 }
 function Sync-CaptionModel {
-    if($script:localAsrCall -or !$uiCaptionModel.Items.Count){return}
+    if(!$uiCaptionModel.Items.Count){return}
     $id=Get-EditorValue 'captionModel'
+    # 切换到本地识别时，其他通话路径保存的具体翻译模型只映射为自动显示，不修改存档。
+    if($script:localAsrCall -and $id -cne 'off'){$id='auto'}
     if(!$id -or $id -ceq 'auto'){$id=$uiCaptionModel.Items[0].Tag}
     if($uiCaptionModel.SelectedItem.Tag -ceq $id){return}
     Clear-CaptionPlaceholder
@@ -180,16 +189,18 @@ function Sync-CallCenter([bool]$busy,[bool]$preview){
         if($subscribed -and $sound -eq 'vc'){$sound='native'}
         $localAsr=$script:localAsrCall
         # Reflect a changed call mode even before its worker sends the menu.
-        if($uiCaptionSettings.IsEnabled -eq [bool]$localAsr){Set-CaptionChoices $null}
+        if($script:captionLocal -ne [bool]$localAsr){Set-CaptionChoices $null}
         $uiAsrSettings.Visibility=if($localAsr){'Visible'}else{'Collapsed'}
         $asrId=Get-EditorValue 'asrModel'
+        $uiSoundNative.Visibility=if($localAsr){'Collapsed'}else{'Visible'}
+        if($localAsr -and $sound -notin @('zh','ja')){
+            $sound=if(($asrId -ne 'auto' -or $script:speechEngines.asr) -and (Get-CallVoiceName 'ttsZh') -and (Test-SelectedModel (Get-EditorValue 'ttsZh') 'zh')){'zh'}else{'ja'}
+        }
+        # 仅用实际识别模型更新说明和安装提示，不改写已保存的跟随偏好。
+        if($asrId -eq 'auto'){$asrId=if($sound -eq 'ja'){'qwen3-asr-0.6b-int8'}else{'sensevoice'}}
         $uiSenseLanguageRow.Visibility=if($localAsr -and $asrId -eq 'sensevoice'){'Visible'}else{'Collapsed'}
         $asr=$script:asrChoices[$asrId]
         $asrEngine=$asr.engine
-        $uiSoundNative.Visibility=if($localAsr){'Collapsed'}else{'Visible'}
-        if($localAsr -and $sound -notin @('zh','ja')){
-            $sound=if((Get-CallVoiceName 'ttsZh') -and (Test-SelectedModel (Get-EditorValue 'ttsZh') 'zh')){'zh'}else{'ja'}
-        }
         $apiVisibility=if($subscribed -or $localAsr){'Collapsed'}else{'Visible'}
         $uiSubscriptionSightOptions.Visibility=if($subscribed -or $localAsr){'Visible'}else{'Collapsed'}
         $uiSoundVc.Visibility=$apiVisibility
@@ -273,7 +284,11 @@ function Sync-CallCenter([bool]$busy,[bool]$preview){
             '沿用伙伴的人格和记忆。开启镜头或共享后按变化抽帧，看图会稍慢一些。'
         }else{
             switch($sound){
-                'ja' {'你说中文，她说日语，配中文字幕。'}
+                'ja' {
+                    if($localAsr -and $script:stats.captionModel -eq 'off'){'她说日语，字幕只显示日语原文。'}
+                    elseif($script:stats.captionModel -eq 'off'){'她说日语，字幕显示原文，不请求翻译。'}
+                    else{'你说中文，她说日语，配中文字幕。'}
+                }
                 'zh' {'用所选声线说中文，同步显示字幕。'}
                 'vc' {'保留原生对话，替换音色。接听后可随时切回原声。'}
                 default {'GPT-Live 直接听和说，语言随对话切换。你也可以在通话中开启变声。'}

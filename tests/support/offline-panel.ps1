@@ -275,7 +275,8 @@ try{
        $isolated.menu.captionModels.id -notcontains 'subscription:gpt-6-luna' -or
        $isolated.menu.captionModels.id -notcontains 'subscription:fixture-chat' -or
        $isolated.menu.captionModels.id -notcontains 'subscription:fixture-vision' -or
-       @($isolated.menu.captionModels|Where-Object {$_.id -notlike 'subscription:*'}).Count){throw 'keyless phone-only mode'}
+       $isolated.menu.captionModels.id -notcontains 'off' -or
+       @($isolated.menu.captionModels|Where-Object {$_.id -ne 'off' -and $_.id -notlike 'subscription:*'}).Count){throw 'keyless phone-only mode'}
     $script:worker=$isolated.worker
     Send-FixtureRequest @{type='preference';name='captionModel';value='subscription:fixture-chat'}
     Wait-TestState {$script:slots[$sub.id].report.captionModel -ceq 'subscription:fixture-chat'}

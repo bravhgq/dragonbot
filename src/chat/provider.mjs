@@ -4,6 +4,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {subscriptionText} from '../subscription/text.mjs';
 import {subscriptionBudget} from '../subscription/options.mjs';
 import {apiFetch} from '../subscription/network.mjs';
+import {readVoiceStream} from './voice-stream.mjs';
 
 function headers(secret){
   if(secret&&(typeof secret!=='string'||!/^[\x21-\x7e]{1,4096}$/.test(secret)))throw Error('credential');
@@ -162,7 +163,10 @@ export function createProvider(profile,customKey='',fetcher,catalog,deepseekKey=
     const format=payload.text?.format;
     const send=async minimal=>{
       let body;
-      if(deep)body=deepseekBody(payload,model,effort);
+      if(deep){
+        body=deepseekBody(payload,model,effort);
+        if(role==='voice'&&typeof options.onVoiceDraft==='function')body.stream=true;
+      }
       else if(role==='voice'&&explicitPhoneCache(profile)&&!standard)
         body={...payload,model,store:false};
       else if(standard||official&&payload.model===model&&format?.name==='live_caption'&&
@@ -199,7 +203,8 @@ export function createProvider(profile,customKey='',fetcher,catalog,deepseekKey=
         }
         fail(resp,error);
       }
-      const result=await readJson(resp);
+      const result=deep&&body.stream&&resp.headers?.get('content-type')?.includes('text/event-stream')?
+        await readVoiceStream(resp,options.onVoiceDraft,opts.signal):await readJson(resp);
       if(chat)return fromChat(result,format);
       if(!official){
         if(!result.output&&typeof result.output_text==='string'){

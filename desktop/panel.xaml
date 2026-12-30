@@ -871,7 +871,7 @@
                   <TextBlock Name="SearchCount" FontSize="13" FontWeight="SemiBold" Text="—" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                 </Grid>
                 <Grid Margin="0,3.8">
-                  <TextBlock Text="Exa 搜索" FontSize="13" Foreground="#61718B" VerticalAlignment="Center"/>
+                  <TextBlock Text="外部搜索" FontSize="13" Foreground="#61718B" VerticalAlignment="Center"/>
                   <TextBlock Name="ExaCount" FontSize="13" FontWeight="SemiBold" Text="—" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                 </Grid>
                 <Grid Margin="0,3.8">
@@ -1064,6 +1064,13 @@
                     </Border>
                   </StackPanel>
                   <StackPanel Name="CompanionApiForm" Visibility="Collapsed">
+                    <Grid Name="CompanionCallPresets" Margin="0,0,0,9" IsEnabled="False">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                      <TextBlock Text="通话预设" FontSize="13" Foreground="#40405B" VerticalAlignment="Center"/>
+                      <Button Grid.Column="1" Name="CompanionDeepQuick" Style="{StaticResource Tool}" Foreground="#21699F" FontSize="12" Height="30" Padding="10,3" Content="DeepSeek 快速" ToolTip="通话和辅助都使用 DeepSeek Flash，关闭推理。使用本地识别和配音，API 可能计费。"/>
+                      <Button Grid.Column="2" Name="CompanionLiveQuick" Style="{StaticResource Tool}" Foreground="#6756BC" FontSize="12" Height="30" Padding="10,3" Margin="7,0,0,0" Content="GPT-Live 订阅" ToolTip="通话使用 GPT-Live 实时语音，辅助沿用这位伙伴的订阅模型。"/>
+                      <TextBlock Grid.Column="3" Text="聊天不变" Style="{StaticResource Small}" FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                    </Grid>
                     <StackPanel Name="CompanionRoles">
                       <Grid Margin="0,2,0,0">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition Width="132"/><ColumnDefinition/><ColumnDefinition Width="80"/></Grid.ColumnDefinitions>
@@ -1173,6 +1180,10 @@
                       </Border>
                       <CheckBox Name="CompanionUseEnv" Content="未单独填写时，使用 OPENAI_API_KEY" Style="{StaticResource FormCheck}" Margin="0,8,0,3"/>
                     </StackPanel>
+                    <CheckBox Name="CompanionDeepSearch" Content="允许这位伙伴使用 DeepSeek 搜索" Style="{StaticResource FormCheck}" Margin="0,10,0,3"
+                              ToolTip="需要 DeepSeek API Key，不改变聊天和通话模型。联网方式和搜索引擎在偏好设置中选择。"/>
+                    <TextBlock Name="CompanionDeepSearchHint" Visibility="Collapsed" Style="{StaticResource Small}" TextWrapping="Wrap"
+                               Text="按次计费，所有伙伴每天共用 100 次。查询无结果、超限或故障时可改用 Exa。可在偏好设置切换引擎或关闭联网。"/>
                     <StackPanel Name="CompanionDeepCredentials" Visibility="Collapsed">
                       <DockPanel Margin="0,8,0,5">
                         <CheckBox Name="CompanionDeepClear" DockPanel.Dock="Right" Content="清除伙伴密钥" Style="{StaticResource FormCheck}"/>
@@ -1302,7 +1313,7 @@
                     <RadioButton Name="ProxyAuto" GroupName="SubscriptionProxy" Style="{StaticResource Pill}" Content="自动检测" IsChecked="True"
                                  ToolTip="自动查找环境变量和系统代理。打开偏好设置不会发送检测消息。"/>
                     <RadioButton Name="ProxyManual" GroupName="SubscriptionProxy" Style="{StaticResource Pill}" Content="手动"/>
-                    <RadioButton Name="ProxyOff" GroupName="SubscriptionProxy" Style="{StaticResource Pill}" Content="关闭" ToolTip="所有服务在应用内直连，保留勾选范围。"/>
+                    <RadioButton Name="ProxyOff" GroupName="SubscriptionProxy" Style="{StaticResource Pill}" Content="关闭" ToolTip="关闭应用代理，保留勾选范围。要求代理的订阅将停止连接。"/>
                   </StackPanel>
                 </Border>
               </Grid>
@@ -1335,7 +1346,18 @@
                   <CheckBox Name="ProxyDeepSeek" Content="DeepSeek"/>
                   <CheckBox Name="ProxyCustom" Content="兼容 API"/>
                 </StackPanel>
-                <TextBlock Style="{StaticResource Small}" Text="未勾选的服务将直连。"/>
+                <CheckBox Name="ProxyStrict" Content="订阅必须走代理" Margin="0,6,0,4" Padding="6,0" FontSize="13" Foreground="#403867" VerticalContentAlignment="Center"
+                          ToolTip="代理不可用时停止 Codex 订阅请求，不退回直连。"/>
+                <TextBlock Name="ProxyScopeNotice" Style="{StaticResource Small}" Text="未勾选的服务将直连。" TextWrapping="Wrap"/>
+                <StackPanel Name="ProxyLauncher" Visibility="Collapsed" Margin="0,8,0,0">
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Name="ProxyProgramName" VerticalAlignment="Center" Style="{StaticResource Small}" TextTrimming="CharacterEllipsis" Text="可选 · 未选择代理程序"/>
+                    <Button Name="ProxyChooseProgram" Grid.Column="1" Style="{StaticResource Tool}" Content="选择代理程序" Height="30" Padding="10,0"/>
+                    <Button Name="ProxyClearProgram" Grid.Column="2" Style="{StaticResource Tool}" Content="取消联动" Height="30" Margin="6,0,0,0" Padding="10,0"/>
+                  </Grid>
+                  <TextBlock Name="ProxyProgramHint" Margin="0,5,0,0" Style="{StaticResource Small}" TextWrapping="Wrap"/>
+                </StackPanel>
                 <Border Style="{StaticResource Rule}" Margin="0,12"/>
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="73"/><ColumnDefinition Width="140"/><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -1350,8 +1372,8 @@
                   <Button Name="ProxySave" Grid.Column="4" Style="{StaticResource Primary}" Content="保存" Height="34" Padding="18,2"
                           AutomationProperties.Name="保存网络代理"/>
                 </Grid>
-                <TextBlock Name="ProxyNotice" Style="{StaticResource Small}" Margin="0,8,0,0"/>
-                <TextBlock Name="ProxyStatus" Style="{StaticResource Small}" Margin="0,5,0,0"/>
+                <TextBlock Name="ProxyNotice" Style="{StaticResource Small}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                <TextBlock Name="ProxyStatus" Style="{StaticResource Small}" Margin="0,5,0,0" TextWrapping="Wrap"/>
               </StackPanel>
             </StackPanel>
           </Border>
@@ -1374,7 +1396,7 @@
                   <TextBlock Style="{StaticResource Label}" Text="搜索引擎"/>
                   <TextBlock Name="EngineHint" Style="{StaticResource Small}" Text="当前伙伴的联网搜索方式" Margin="0,4,0,0"/>
                 </StackPanel>
-                <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal"><Border CornerRadius="9" Padding="3" Background="#F1F0F7" VerticalAlignment="Center"><StackPanel Orientation="Horizontal"><RadioButton Style="{StaticResource Pill}" Name="EngineExa" GroupName="Engine" Content="Exa" ToolTip="提炼公开检索词交给 Exa，日常只回聊天正文"/><RadioButton Style="{StaticResource Pill}" Name="EngineOpen" GroupName="Engine" Content="OpenAI" ToolTip="用 OpenAI 内置搜索，回复带原文链接，可能额外计费"/></StackPanel></Border></StackPanel>
+                <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal"><Border CornerRadius="9" Padding="3" Background="#F1F0F7" VerticalAlignment="Center"><StackPanel Orientation="Horizontal"><RadioButton Style="{StaticResource Pill}" Name="EngineDeep" Visibility="Collapsed" GroupName="Engine" Content="DeepSeek" ToolTip="公开检索词优先交给 DeepSeek Search，必要时改用 Exa。发 /搜索引擎 查看当天用量。"/><RadioButton Style="{StaticResource Pill}" Name="EngineExa" GroupName="Engine" Content="Exa" ToolTip="提炼公开检索词交给 Exa，日常只回聊天正文"/><RadioButton Style="{StaticResource Pill}" Name="EngineOpen" GroupName="Engine" Content="OpenAI" ToolTip="用 OpenAI 内置搜索，回复带原文链接，可能额外计费"/></StackPanel></Border></StackPanel>
               </Grid>
             </StackPanel>
           </Border>
@@ -1749,14 +1771,31 @@
                     <TextBlock Name="PhoneCurrent" Foreground="#6856AA" FontSize="12" Text="Cloudflare"/>
                   </Border>
                 </StackPanel>
-                <Border Name="PhoneChoices" HorizontalAlignment="Right" Width="242" CornerRadius="9" Padding="3" Background="#F1F0F7" IsEnabled="False">
-                  <UniformGrid Columns="2" Rows="1">
+                <Border Name="PhoneChoices" HorizontalAlignment="Right" Width="302" CornerRadius="9" Padding="3" Background="#F1F0F7" IsEnabled="False">
+                  <UniformGrid Columns="3" Rows="1">
                     <RadioButton Name="PhoneQuick" Style="{StaticResource Pill}" GroupName="PhoneRoute" Content="临时隧道" IsChecked="True"/>
                     <RadioButton Name="PhoneFixed" Style="{StaticResource Pill}" GroupName="PhoneRoute" Content="固定隧道"/>
+                    <RadioButton Name="PhoneNgrok" Style="{StaticResource Pill}" GroupName="PhoneRoute" Content="ngrok"/>
                   </UniformGrid>
                 </Border>
               </Grid>
               <TextBlock Name="PhoneIntro" Style="{StaticResource Small}" Margin="0,7,0,0" Text="每次邀请由 Cloudflare 分配临时网址，挂断或超时后关闭。"/>
+              <CheckBox Name="PhonePrewarm" Content="预热临时隧道" Margin="0,9,0,0" FontSize="13" Foreground="#525372" IsEnabled="False"
+                        ToolTip="QQ 在线时保持临时隧道待命，加快后续接听。空闲时不提供通话页面。"/>
+              <StackPanel Name="PhoneNgrokFields" Margin="0,10,0,0" Visibility="Collapsed">
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <Border Style="{StaticResource PhoneField}">
+                    <Grid>
+                      <TextBlock Name="PhoneNgrokHint" Foreground="#858399" FontSize="13" Text="只粘贴 ngrok Authtoken" IsHitTestVisible="False" VerticalAlignment="Center"/>
+                      <PasswordBox Name="PhoneNgrokToken" BorderThickness="0" Background="Transparent" Padding="0" Foreground="#403867" VerticalContentAlignment="Center"
+                                   InputMethod.IsInputMethodEnabled="False" AllowDrop="False" AutomationProperties.Name="ngrok Authtoken"/>
+                    </Grid>
+                  </Border>
+                  <Button Grid.Column="1" Name="PhoneNgrokPage" Style="{StaticResource Tool}" Content="获取令牌" Height="34" Padding="14,5" Margin="10,0,0,0"/>
+                </Grid>
+                <TextBlock Name="PhoneNgrokDomain" Style="{StaticResource Small}" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+              </StackPanel>
               <StackPanel Name="PhoneFields" Margin="0,13,0,0" Visibility="Collapsed">
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition Width="132"/></Grid.ColumnDefinitions>
@@ -2204,7 +2243,7 @@
               </StackPanel>
               <StackPanel Margin="0,0,0,10">
                 <TextBlock Text="隐私和费用" Style="{StaticResource Label}" Margin="0,0,0,4"/>
-                <TextBlock FontSize="13" Foreground="#536381" Text="记忆在本机加密。所选模型服务会收到私聊内容、图片和相关记忆。Exa 只接收公开检索词和日期。模型和内置搜索可能计费。" TextWrapping="Wrap" LineHeight="21"/>
+                <TextBlock FontSize="13" Foreground="#536381" Text="记忆在本机加密。所选模型服务会收到私聊内容、图片和相关记忆。使用外部搜索时，公开检索词会发给所选服务，DeepSeek 搜索失败时可转由 Exa 查询。模型和内置搜索可能计费。" TextWrapping="Wrap" LineHeight="21"/>
               </StackPanel>
               <StackPanel Orientation="Horizontal">
                 <Button Name="Manual" Style="{StaticResource Tool}" AutomationProperties.Name="打开完整说明" ><StackPanel Orientation="Horizontal"><Viewbox Width="16" Height="16" Margin="0,0,7,0" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Data="M13 4 H20 V11 M20 4 10 14 M9 5 H5 Q3 5 3 7 V19 Q3 21 5 21 H17 Q19 21 19 19 V15" Stroke="{Binding Foreground, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type Control}}}" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.8"/></Canvas></Viewbox><TextBlock VerticalAlignment="Center" Text="打开完整说明"/></StackPanel></Button>

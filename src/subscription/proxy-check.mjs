@@ -31,6 +31,15 @@ export async function proxyAction({action,proxy:input,target='subscription'},{ro
   }else{
     if(!['proxySave','proxyTest'].includes(action)||!input)return {ok:false,reason:'invalid'};
     try{proxy=normalizeProxy(input);}catch{return {ok:false,reason:'invalid'};}
+    // 旧面板或尚未完成首次读取的面板没有此字段，不能因此解除订阅的代理限制。
+    if(!Object.hasOwn(proxy,'strictSubscription')){
+      try{
+        if(readProxy(root).strictSubscription)proxy.strictSubscription=true;
+      }catch{
+        // 允许重新保存以修复损坏的文件。无法确认当前策略时，订阅检测必须先停止。
+        if(action==='proxyTest'&&target==='subscription')return {ok:false,reason:'storage'};
+      }
+    }
   }
   if(action==='proxyTest'){
     if(target==='api')return checkApi(proxy,system);
@@ -42,13 +51,15 @@ export async function proxyAction({action,proxy:input,target='subscription'},{ro
     try{saveProxy(proxy,root);}catch{return {ok:false,reason:'storage'};}
   }
   if(action!=='proxyTest')return {ok:true,proxy,source};
+  if(route.blocked)return {ok:false,source,reason:'proxy'};
 
   // A cached model list or an open proxy port does not prove text replies
   // work. Use the same isolated turn as a subscription call, without history.
   const start=performance.now();
   try{
     const client=new CodexSession({find,launch,proxyRoute:route});
-    await subscriptionText({input:'请只回复 OK'},{client,timeout:18500});
+    // 首次检测还要加载账号、创建临时线程，再等待模型回复。
+    await subscriptionText({input:'请只回复 OK'},{client,timeout:40000});
     return {ok:true,proxy,source,ms:Math.round(performance.now()-start)};
   }catch(error){
     return {ok:false,source,reason:classify(error).subscription};

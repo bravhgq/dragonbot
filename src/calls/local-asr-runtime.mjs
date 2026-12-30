@@ -13,6 +13,27 @@ const senseNames=[
 ];
 const greeting=/(?:^|[。！？!?])\s*(?:(?:嗯+|喂|嗨|嘿|哎|哈喽|你好呀?|早安|晚上好|晚安)[，,、\s]*)?$/u;
 const address=/^[啊呀哎]?[，,、\s]*(?:$|[。！？!?…]|你|在吗|在不在|帮我|听[得到见]|醒醒|早安|晚安|早上好|晚上好|陪我|能不能|我们|咱们|今天|明天|怎么|别闹)/u;
+
+// 只在同一句的近邻找汽车线索。「即刻」「领跑」须以两个不同车名并列出现，
+// 单独用作副词、动词时，即使谈论汽车也保留原文。
+const carContext=/汽车|车企|车型|车展|新车|电车|买车|选车|试驾|纯电|混动|增程|智驾|落地价|\b(?:SUV|MPV)\b/iu;
+// 续航、冬测也可能谈的是别的产品，须直接修饰这两个品牌或鸿蒙智行。
+const carReview=/^(?:谁家?|哪[个家款])?(?:的\s*)?(?:续航|冬测|冬季\s*(?:测评|评测|测试))/u;
+const carTerms=/(即[刻客]|极氪|领跑|零跑)(\s*(?:和|跟|与|以及|还是|对比|、)\s*)(即[刻客]|极氪|领跑|零跑)|鸿蒙制行/gu;
+function correctCarTerms(text){
+  return text.replace(/[^。！？.!?；;\r\n]+/gu,line=>{
+    if(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(line))return line;
+    return line.replace(carTerms,(heard,first,link,last,index)=>{
+      const left=line.slice(Math.max(0,index-18),index);
+      const right=line.slice(index+heard.length,index+heard.length+18).trimStart();
+      if(!carContext.test(left)&&!carContext.test(right)&&!carReview.test(right))return heard;
+      if(/["“「『《]$/u.test(left)||/^(?:者|员|队|团|的(?:人|选手|队员|赛?车手|运动员|骑手|司机|朋友|那位))/u.test(right))return heard;
+      if(!first)return '鸿蒙智行';
+      if(first.endsWith('跑')===last.endsWith('跑'))return heard;
+      return first.endsWith('跑')?'零跑'+link+'极氪':'极氪'+link+'零跑';
+    });
+  });
+}
 export function callTranscript(model,raw){
   let text=raw.replace(/<\|[^|]*\|>/gu,'').trim().slice(0,1300).toWellFormed();
   if(model===senseAsr){
@@ -21,6 +42,7 @@ export function callTranscript(model,raw){
         greeting.test(line.slice(0,index))&&address.test(line.slice(index+word.length))?name:word);
     }
   }
+  if((model===senseAsr||model===qwenAsr)&&!/<\|(?:ja|en|ko|yue)\|>/iu.test(raw))return correctCarTerms(text);
   return text;
 }
 

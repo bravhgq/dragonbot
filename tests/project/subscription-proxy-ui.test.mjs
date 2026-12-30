@@ -174,6 +174,43 @@ if(!$child.killed -or !$child.disposed -or $uiProxyStatus.Text -notmatch '超时
 Click-Button $uiProxyTest
 Stop-SubscriptionProxy
 if(!$child.killed -or !$child.disposed -or $script:proxyJob){throw 'shutdown'}
+
+# 编辑严格模式时要明确保存 true/false，并保留首次读取前的既有策略。
+$script:proxyDirty=$false
+Read-SubscriptionProxy
+Finish-Request @{ok=$true;source='manual';proxy=@{mode='manual';address='http://127.0.0.2:8124';strictSubscription=$true}}
+if(!$uiProxyStrict.IsChecked -or !$uiProxyChooseProgram.IsEnabled -or $uiProxyLauncher.Visibility -ne 'Visible' -or $uiProxyNotice.Text -notmatch '只走代理'){throw 'strict read'}
+$uiProxyOff.IsChecked=$true
+$before=$requests.Count
+Click-Button $uiProxyTest
+Click-Button $uiProxySave
+if($requests.Count -ne $before -or $uiProxyStatus.Text -notmatch '只走代理'){throw 'strict direct'}
+$uiProxyStrict.IsChecked=$false
+Click-Button $uiProxySave
+if(!$requests[-1].proxy.ContainsKey('strictSubscription') -or $requests[-1].proxy.strictSubscription -ne $false){throw 'strict disable'}
+Finish-Request @{ok=$true;source='off';proxy=$requests[-1].proxy}
+$uiProxyManual.IsChecked=$true
+$uiProxyAddress.Text='proxy.example.org:3210'
+$uiProxyStrict.IsChecked=$true
+if($uiProxyChooseProgram.IsEnabled){throw 'remote launcher'}
+$uiProxyAddress.Text='localhost:3210'
+if(!$uiProxyChooseProgram.IsEnabled){throw 'local launcher'}
+$dir='C:\example'
+$script:proxyProgram=@{version=1;path='C:\example\client.exe';sha256=('A'*64)}
+$script:proxyProgramDirty=$true
+function Save-Login($data,$where){$script:saved=$data;$script:location=$where}
+Click-Button $uiProxyTest
+if(!$requests[-1].proxy.strictSubscription -or ($requests[-1]|ConvertTo-Json -Depth 8) -match 'client.exe|sha256'){throw 'test privacy'}
+Finish-Request @{ok=$true;source='manual';ms=100;proxy=$requests[-1].proxy}
+if($script:saved){throw 'test saved launcher'}
+Click-Button $uiProxySave
+if(!$requests[-1].proxy.strictSubscription -or ($requests[-1]|ConvertTo-Json -Depth 8) -match 'client.exe|sha256'){throw 'save privacy'}
+Finish-Request @{ok=$true;source='manual';proxy=$requests[-1].proxy}
+if($script:saved.path -ne 'C:\example\client.exe' -or $script:location -ne 'C:\example\subscription-proxy-app.dpapi'){throw 'launcher storage'}
+Click-Button $uiProxyClearProgram
+Click-Button $uiProxySave
+Finish-Request @{ok=$true;source='manual';proxy=$requests[-1].proxy}
+if($script:saved.path -or $uiProxyClearProgram.IsEnabled){throw 'clear launcher'}
 $window.Close()
 Write-Output 'proxy-ui-ok'
 `;
@@ -182,3 +219,36 @@ Write-Output 'proxy-ui-ok'
     assert.equal(result.status,0,result.stderr);
     assert.match(result.stdout,/proxy-ui-ok/);
   });
+
+test('代理联动校验本机程序路径、文件指纹和回环监听地址', {skip:process.platform!=='win32'},()=>{
+  const script=String.raw`
+$ErrorActionPreference='Stop'
+$src=[IO.File]::ReadAllText((Resolve-Path 'desktop/subscription-proxy.ps1').Path)
+. ([ScriptBlock]::Create($src.Substring(0,$src.IndexOf('function Set-ProxyStatus'))))
+foreach($bad in 'http://user:secret@localhost:8080','proxy.example.org:1234','127.0.0.1:1234/','localhost:65536','localhost:0','http://127.0.0.256:1234','[::2]:1234','192.168.2.7:1080'){
+    if(Get-ProxyListener $bad){throw 'not a local proxy'}
+}
+if((Get-ProxyListener 'https://[::1]:321').port -ne 321 -or (Get-ProxyListener 'localhost:4321').addresses.Length -ne 2){throw 'local proxy'}
+$tcp=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+try{
+    $tcp.Start()
+    $listener=Get-ProxyListener ('127.0.0.1:'+$tcp.LocalEndpoint.Port)
+    if(!(Test-DragonSubscriptionListener $listener)){throw 'listen'}
+}finally{$tcp.Stop()}
+$exe=Join-Path $env:WINDIR 'System32\cmd.exe'
+$hash=Get-ProxyProgramHash $exe
+if($hash -notmatch '^[a-f0-9]{64}$'){throw 'bad hash'}
+foreach($bad in 'server.exe','\\example.org\shared\client.exe','C:\tool.cmd','file://remote.exe','C:\tool.exe -flag'){
+    $blocked=$false
+    try{Get-ProxyProgramHash $bad}catch{$blocked=$true}
+    if(!$blocked){throw 'unsafe path'}
+}
+if(Test-ApprovedProxyProgram @{path=$exe;sha256=('A'*64)}){throw 'changed executable'}
+if(!(Test-ApprovedProxyProgram @{path=$exe;sha256=$hash})){throw 'trusted executable'}
+Write-Output 'proxy-launcher-ok'
+`;
+  const result=spawnSync('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',script],
+    {cwd:projectRoot,windowsHide:true,encoding:'utf8',timeout:20000});
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/proxy-launcher-ok/);
+});

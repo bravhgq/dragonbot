@@ -1,5 +1,6 @@
 {
   "name": "astra-qq",
+  "repository": "github:bravhgq/dragonbot",
   "version": "2.3.0",
   "private": true,
   "description": "DragonBot · Windows 上的 AI 伙伴与实时通话",

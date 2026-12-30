@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
 import {createExa,exaPages,exaRequest} from '../../src/search/exa.mjs';
+import {createSearch} from '../../src/search/search.mjs';
 import {readExa} from '../../src/chat/model.mjs';
 import {initial} from '../../src/memory/memory.mjs';
 import {openVault} from '../../src/memory/vault.mjs';
@@ -151,6 +152,30 @@ function setup(extra={},seed={}){
         attachments:image?[{content_type:'image/png',url:'https://multimedia.nt.qq.com.cn/file'}]:[]});
     }};
 }
+test('QQ 选择搜索服务后重连仍生效，清空时丢弃检索缓存并保留当日用量',async()=>{
+  let deep=0,free=0;
+  const exa=createSearch({deepseekKey:'offline',
+    send:async()=>{deep++;return Response.json({results:[{url,title,summary:excerpt}]});},
+    exa:{available:()=>true,search:async()=>{free++;return pages;}}});
+  const x=setup({exa});
+  await x.msg('/搜索 天文台照片');
+  assert.equal(x.states.at(-1).searchEngine,'DeepSeek');
+  assert.equal(x.sent.at(-1).s,speech().paragraphs[0]);
+  await x.msg('/搜索引擎 Exa');x.boot();
+  assert.equal(x.saved().exaOnly,true);
+  await x.msg('/搜索 天文台照片');
+  assert.equal(free,1);assert.equal(deep,1);
+  await x.msg('/搜索引擎 DeepSeek');x.boot();
+  assert.equal(x.saved().exaOnly,false);
+  await x.msg('/搜索 天文台照片');
+  assert.equal(deep,1);
+  await x.msg('/清空');
+  await x.msg('/搜索 天文台照片');
+  assert.equal(deep,2);
+  await x.msg('/联网 状态');
+  assert.match(x.sent.at(-1).s,/DeepSeek.*2\/100/);
+  assert.equal(x.retrieved(),0);
+});
 test('Exa is the trial default. Ordinary answers have no links, asked-for citations reuse the last validated sources',async()=>{
   const x=setup();
   assert.equal(x.saved().searchEngine,'exa');
