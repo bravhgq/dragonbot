@@ -15,7 +15,7 @@ import {createContext,readDigest,tailStart} from '../memory/context.mjs';
 import {createMemoryEditor} from '../memory/editor.mjs';
 import {callTurns,callTicket,recoverCall,readCallSummary,prepareCallReview,applyCallReview} from '../memory/call-review.mjs';
 import {clearFollowUps,dueFollowUp,pruneFollowUps,removeFollowUp,restoreFollowUps} from '../memory/follow-ups.mjs';
-import {webPlan,webMode,webSummary,searchEngine,engineName,groundExa,wantsCitation,wantsDetail,casualReply,repeatSources,validateQuery,unsafeSearch,noSources,rejectedLink,voicedSearch} from '../search/web.mjs';
+import {webPlan,webMode,webSummary,searchEngine,engineName,groundExa,wantsCitation,wantsDetail,casualReply,repeatSources,validateQuery,unsafeSearch,noSources,rejectedLink,voicedSearch,waitForSearch} from '../search/web.mjs';
 import {planReply,pauseMs,typingPause,multiCommand,multiEnabled,preview} from './replies.mjs';
 import {voiceLine} from './voice-reply.mjs';
 import {createRecall,showNotes} from '../memory/recall.mjs';
@@ -44,6 +44,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   let session=[],lastLinks=[],calls=0,tokens=0,handled=0,pending=0,queue=Promise.resolve(),lastWarning=0;
   let lastHits=0,data,storage,fault=false,online=false,busy=false,serial=0,outbound;
   let bubbles=0,searches=0,exaCalls=0,webCalls=0,typing=null,generation=0;
+  let qqSearch=new AbortController();
   const seen=new Set(),recent=[];
   const pin=owner?'':String(randomInt(10000000,100000000));
   const memory=createContext({count,summarize,policy:contextPolicy,now});
@@ -317,7 +318,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       const query=ctx.web.plan&&validateQuery(result.searchQuery);
       if(!query||!allowVoiceWeb()||query===question.trim())return '';
       try{
-        const found=await lookup(query,ctx.time,'chat',()=>ok()&&allowVoiceWeb());
+        const found=await lookup(query,ctx.time,'chat',()=>ok()&&allowVoiceWeb(),signal);
         if(!ok()||!allowVoiceWeb()||!found.verified)return '';
         lastLinks=found.links??[];
         if(lastLinks.length)publishSources(lastLinks);
@@ -696,6 +697,9 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     lastLinks=[];online=false;
     generation++;
     serial++;
+    // 只结束这条 QQ 连接的搜索，独立通话保留自己的取消信号。
+    qqSearch.abort();
+    qqSearch=new AbortController();
     typing?.abort();
     callQuestion=null;
   }
@@ -779,33 +783,34 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     }
     return delivered;
   }
-  async function lookup(query,time,style,live){
+  async function lookup(query,time,style,live,signal){
+    signal?.throwIfAborted();
     const useExa=searchEngine(data)==='exa';
     if(useExa&&!exa?.available(data.exaOnly))throw new ExaError(exa?'cooldown':'unavailable');
     calls++;searches++;state('searching');
     if(useExa){
       exaCalls++;webCalls++;
-      const pages=await exa.search(query,time,style,data.exaOnly);
+      const pages=await waitForSearch(exa.search(query,time,style,data.exaOnly,signal),signal);
       if(!live()||!pages.length)return {verified:false};
       calls++;state('reading');
-      const digest=await readExa(query,time,style,pages);
+      const digest=await waitForSearch(readExa(query,time,style,pages,signal),signal);
       tokens+=digest.tokens||0;
       memory.observe(digest.usage);
       return groundExa(pages,digest.points,style);
     }
-    const result=await search(query,time,style);
+    const result=await waitForSearch(search(query,time,style,signal),signal);
     tokens+=result.tokens||0;
     memory.observe(result.usage);
     webCalls+=result.webCalls||0;
     return result;
   }
-  async function phrase(result,question,query,ctx,scene,style){
+  async function phrase(result,question,query,ctx,scene,style,signal){
     if(!composeSearch||!result.passages?.length)return null;
     calls++;state(style==='share'?'considering':'thinking');
     try{
-      const speech=await composeSearch({question,query,style,time:ctx.time,scene,
+      const speech=await waitForSearch(composeSearch({question,query,style,time:ctx.time,scene,
         notes:ctx.notes,previous:ctx.previous,recent:session.slice(tailStart(session,2000)),
-        facts:result.passages.map(p=>p.text)});
+        facts:result.passages.map(p=>p.text)},signal),signal);
       tokens+=speech?.tokens||0;
       memory.observe(speech?.usage);
       const next=voicedSearch(result,speech?.paragraphs);
@@ -1069,14 +1074,15 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         }
         searching=true;
         const style=wantsDetail(text)?'detail':'chat';
-        const result=await lookup(query,ctx.time,style,()=>connection===generation&&!fault);
+        const {signal}=qqSearch;
+        const result=await lookup(query,ctx.time,style,()=>connection===generation&&!fault,signal);
         if(connection!==generation)return;
         if(!result.verified){
           await reply(msg,noSources,{connection});
           return state('noSources');
         }
         const scene=images.length?pictureSummary(response):'';
-        const final=await phrase(result,web.direct??web.caption??text,query,ctx,scene,style)??result;
+        const final=await phrase(result,web.direct??web.caption??text,query,ctx,scene,style,signal)??result;
         if(connection!==generation)return;
         sources=result.links??[];
         const showLinks=searchEngine(data)==='openai'||wantsCitation(text,!!images.length)||/(?:视频|测评|B\s*站|哔哩哔哩)/iu.test(text);
@@ -1088,6 +1094,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       const network=networkFailure(e);
       const problem=e instanceof ExaError?(
         e.reason==='private'?unsafeSearch:
+        engineName(data,exa)==='DeepSeek'&&exa.pause?.()?.reason==='balance'?'DeepSeek 搜索余额不足，Exa 这次也没拿到资料。发 /联网 查看恢复时间。':
         engineName(data,exa)==='DeepSeek'?'这次联网搜索没能取得结果，稍后可以再试。普通聊天照常。':
         ['limit','cooldown'].includes(e.reason)?(officialChat(companion)?'Exa 这会儿限流了。晚点再查，或者发 /搜索引擎 OpenAI 切回去。':'Exa 暂时限流了，晚点再查吧。'):
         e.reason==='timeout'?'Exa 这次查得有点久，先不瞎猜。':'这次没能从 Exa 拿到资料，普通聊天照常。'):
@@ -1098,7 +1105,8 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         e.subscription==='model'?'选的订阅模型暂时不可用，请在「模型与密钥」刷新列表，换一个或选「跟随 Codex」。':
         e.subscription==='unsupported'?'这个 Codex 版本或账号暂不支持这项功能。':
         e.subscription==='connection'&&e.stage==='proxy'?'订阅代理不可用。请确认 Clash 已启动，并在「偏好设置 → 网络代理」检测连接。':
-        e.subscription==='timeout'&&e.stage==='reply'?'订阅服务已收到请求，但回复超时了。请稍后重试。':
+        e.subscription==='timeout'&&e.connectFailed?'订阅连接超时了，请在电脑的「偏好设置 → 网络代理」检测连接。':
+        e.subscription==='timeout'&&e.stage==='reply'?'等待订阅回复超时了，暂时无法确认处理结果。请稍后再试。':
         e.subscription==='timeout'?'订阅回复超时了，可以在电脑的「偏好设置 → 网络代理」检测连接。':
         e.subscription==='connection'?'暂时连不上订阅服务，可以在电脑的「偏好设置 → 网络代理」检测连接。':
         e.subscription?'订阅连接暂时没成功，请在电脑的「模型与密钥」里检查登录。':
@@ -1180,12 +1188,13 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     // single decision into repeated background lookups.
     reserveLookup(data,id);
     if(!save())return null;
-    const result=await lookup(query,ctx.time,'share',live);
+    const {signal}=qqSearch;
+    const result=await lookup(query,ctx.time,'share',live,signal);
     if(!live())return null;
     const key=shareKey(result,data,session);
     if(!key)return null;
     const answer=await phrase(result,'你自己看到这个页面，值得现在丢给他看吗？',
-      query,ctx,'','share');
+      query,ctx,'','share',signal);
     if(!live()||!answer)return null;
     return {text:answer.out,key,links:answer.links};
   }

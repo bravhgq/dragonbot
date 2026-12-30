@@ -81,12 +81,14 @@ test('QQ and the panel distinguish model timeouts from connection failures witho
     [{http:504},'timeout',/API 回复超时/],
     [{code:'ECONNREFUSED'},'connection',/连不上 API/],
     [{subscription:'timeout'},'timeout',/订阅回复超时/],
+    [{subscription:'timeout',stage:'reply',connectFailed:true},'timeout',/订阅连接超时/],
+    [{subscription:'timeout',stage:'reply'},'timeout',/无法确认处理结果/],
     [{subscription:'connection'},'connection',/连不上订阅服务/]
   ]){
     const x=make('owner',{ask:async()=>{throw Object.assign(Error('private.invalid'),properties);}});
     await x.bot.handle(event('周末散步去哪好呀'));
     assert.match(x.sent[0][1],match);
     assert.equal(x.states.at(-1).network,network);
-    assert.doesNotMatch(JSON.stringify([x.sent,x.states]),/private\.invalid|合成失败/);
+    assert.doesNotMatch(JSON.stringify([x.sent,x.states]),/private\.invalid|合成失败|订阅服务已收到/);
   }
 });

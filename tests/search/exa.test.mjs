@@ -145,6 +145,7 @@ function setup(extra={},seed={}){
   const boot=()=>{x=createDialogue(settings);x.ready();};
   boot();
   return {boot,saved:()=>saved,calls,sent,sources,states,questions,retrieved:()=>retrieved,
+    pause:()=>x.localReady('paused'),resume:()=>x.ready(),
     disconnect:()=>x.disconnect(),tick:()=>x.tick(),clock:ms=>{clock=ms;},
     msg:(content,image=false)=>{
       const messageId='q'+(++id);
@@ -152,6 +153,78 @@ function setup(extra={},seed={}){
         attachments:image?[{content_type:'image/png',url:'https://multimedia.nt.qq.com.cn/file'}]:[]});
     }};
 }
+test('QQ 暂停释放旧查询，重新搜索同一问题不会复用已取消的请求',async()=>{
+  const begin=Promise.withResolvers(),finish=Promise.withResolvers();
+  let fallback=0,deep=0;
+  const exa=createSearch({deepseekKey:'offline',send:async(_,opts)=>{
+    if(++deep===1){begin.resolve(opts.signal);return finish.promise;}
+    return Response.json({results:[{url,title,summary:excerpt}]});
+  },exa:{available:()=>true,search:async()=>{fallback++;return pages;}}});
+  const x=setup({exa});
+  const old=x.msg('/搜索 天文台照片');
+  const signal=await begin.promise;
+  x.pause();
+  assert.equal(signal.aborted,true);
+  x.resume();
+  await x.msg('/搜索 天文台照片');
+  assert.equal(deep,2);assert.equal(x.sent.length,1);
+  assert.equal(x.sent[0].t.msgId,'q2');
+  finish.resolve(Response.json({results:[]}));
+  await old;await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(fallback,0);assert.equal(exa.usage().used,1);
+  assert.equal(x.saved().turns.length,1);
+  await x.msg('/搜索 天文台照片');
+  assert.equal(deep,2);
+});
+
+test('QQ 暂停只撤回自己的等待，通话中相同的搜索仍可回退并读完资料',async()=>{
+  const begin=Promise.withResolvers(),finish=Promise.withResolvers(),sharing=Promise.withResolvers();
+  let delegate,deep=0,fallback=0;
+  const exa=createSearch({deepseekKey:'offline',send:(_,opts)=>{
+    deep++;begin.resolve(opts.signal);return finish.promise;
+  },exa:{available:()=>true,search:async()=>{fallback++;return pages;}}});
+  const start=exa.search;
+  let consumers=0;
+  exa.search=(...args)=>{if(++consumers===2)sharing.resolve();return start(...args);};
+  const x=setup({exa,voiceFactory:opts=>{delegate=opts.delegate;return {};}});
+  const old=x.msg('/搜索 天文台的公开照片');
+  const signal=await begin.promise;
+  const call=delegate({question:'帮我查一下天文台的照片',history:[],alive:()=>true,signal:new AbortController().signal});
+  await sharing.promise;
+  x.pause();await old;
+  assert.equal(signal.aborted,false);
+  assert.equal(deep,1);assert.equal(x.sent.length,0);
+  finish.resolve(Response.json({results:[]}));
+  assert.equal(await call,points[0].fact);
+  assert.equal(fallback,1);assert.equal(exa.usage().used,0);
+  assert.equal(x.sent.length,0);
+});
+
+test('暂停时撤销正在读取的摘要，不再润色或发送',async()=>{
+  const begin=Promise.withResolvers(),finish=Promise.withResolvers();
+  let composed=0;
+  const x=setup({readExa:(...args)=>{begin.resolve(args.at(-1));return finish.promise;},
+    composeSearch:async()=>{composed++;return speech();}});
+  const old=x.msg('/搜索 天文台照片');
+  const signal=await begin.promise;
+  x.pause();await old;
+  assert.equal(signal.aborted,true);
+  finish.resolve(source());
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(composed,0);assert.equal(x.sent.length,0);
+});
+
+test('DeepSeek 余额不足且 Exa 不可用时说明回退失败，不将它误报成聊天额度用尽',async()=>{
+  const exa=createSearch({deepseekKey:'offline',send:async()=>new Response('private',{status:402}),
+    exa:{available:()=>false}});
+  const x=setup({exa});
+  await x.msg('/搜索 天文台照片');
+  assert.match(x.sent.at(-1).s,/DeepSeek 搜索余额不足.*Exa.*\/联网/);
+  assert.doesNotMatch(x.sent.at(-1).s,/private|API 额度不足|订阅额度/);
+  await x.msg('/联网');
+  assert.match(x.sent.at(-1).s,/Exa 也暂时不可用.*分钟后/);
+});
+
 test('QQ 选择搜索服务后重连仍生效，清空时丢弃检索缓存并保留当日用量',async()=>{
   let deep=0,free=0;
   const exa=createSearch({deepseekKey:'offline',

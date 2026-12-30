@@ -76,10 +76,10 @@ export function resultPage(rawURL,rawTitle,date,body){
     .replace(/[^\s@]+@[^\s@]+\.\S+/g,' '),3400);
   return excerpt.length>=8&&!looksSecret(excerpt)&&!looksSecret(title)?{url,title,published,excerpt}:null;
 }
-export function retryAfter(headers,ms){
+export function retryAfter(headers,ms,fallback=60000){
   const hint=headers.get('retry-after');
   const delay=/^\d+$/.test(hint??'')?Number(hint)*1000:Date.parse(hint)-ms;
-  return ms+Math.max(1000,delay||60000);
+  return ms+Math.max(1000,Number.isSafeInteger(delay)&&delay>0?delay:fallback);
 }
 export function exaPages(text){
   const pages=[],seen=new Set();
@@ -104,23 +104,29 @@ export function exaPages(text){
 export function createExa({now=Date.now,send=globalThis.fetch}={}){
   let retryAt=0;
   const available=()=>now()>=retryAt;
-  async function search(query,time,style){
+  async function search(query,time,style,signal){
+    signal?.throwIfAborted();
     const body=JSON.stringify(exaRequest(query,time,style));
     if(!available())throw new ExaError('cooldown',429);
     try{
+      const deadline=AbortSignal.timeout(18000);
       const r=await send(endpoint,{method:'POST',redirect:'error',credentials:'omit',
-        signal:AbortSignal.timeout(18000),headers:{'Content-Type':'application/json',
+        signal:signal?AbortSignal.any([signal,deadline]):deadline,headers:{'Content-Type':'application/json',
           Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-06-18'},body});
       if(!r.ok){
         await r.body?.cancel().catch(()=>{});
+        signal?.throwIfAborted();
         if(r.status===429){
           retryAt=Math.max(retryAt,retryAfter(r.headers,now()));
           throw new ExaError('limit',429);
         }
         throw new ExaError(r.status===403?'denied':'unavailable',r.status);
       }
-      return exaPages(await readBody(r));
+      const text=await readBody(r);
+      signal?.throwIfAborted();
+      return exaPages(text);
     }catch(e){
+      signal?.throwIfAborted();
       if(e instanceof ExaError){
         if(e.reason==='limit'&&available())retryAt=now()+60000;
         throw e;

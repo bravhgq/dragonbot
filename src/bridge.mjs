@@ -185,9 +185,9 @@ function startProfile(login){
     summarize:(prior,turns)=>summarize(key,prior,turns),
     reviewCall:forCall(input=>reviewCall(key,input)),
     judge:forCall((choices,text,options)=>judgeReaction(key,choices,text,options)),
-    search:(query,time,style)=>searchWeb(key,query,time,style),
-    exa,readExa:(query,time,style,pages)=>readExa(key,query,time,style,pages),
-    composeSearch:input=>composeSearch(key,input),
+    search:(query,time,style,signal)=>searchWeb(key,query,time,style,signal),
+    exa,readExa:(query,time,style,pages,signal)=>readExa(key,query,time,style,pages,signal),
+    composeSearch:(input,signal)=>composeSearch(key,input,signal),
     composeInvite:input=>composeInvite(key,input),
     publishSources:items=>emit('sources',{items}),report:emit
   });

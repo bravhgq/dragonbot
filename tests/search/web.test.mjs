@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {QQBot} from '@tencent-connect/qqbot-nodejs';
 import {dispatchEvent} from '@tencent-connect/qqbot-nodejs/protocol';
 import {webMode,webPlan,validateQuery,publicURL,readWebResult,webPayload,voicedSearch,noSources,unsafeSearch} from '../../src/search/web.mjs';
-import {answer,searchWeb,composeSearch} from '../../src/chat/model.mjs';
+import {answer,searchWeb,readExa,composeSearch} from '../../src/chat/model.mjs';
 import {persona} from '../../src/chat/persona.mjs';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
 import {sendQQ} from '../../src/chat/replies.mjs';
@@ -160,7 +160,8 @@ test('A direct command uses one web request, survives SDK routing, and preserves
   assert.equal(x.chats.length,0);
   assert.equal(x.queries.length,1);
   assert.equal(x.queries[0][0],'最新公告');
-  assert.equal(x.queries[0].length,3);
+  assert.equal(x.queries[0].length,4);
+  assert.ok(x.queries[0][3] instanceof AbortSignal);
   assert.equal(x.queries[0][2],'chat');
   assert.equal(requests.length,1);
   assert.equal(requests[0].body.msg_id,'fresh');
@@ -183,7 +184,8 @@ test('Natural lookup supersedes the draft and consumes one turn even for a multi
   await x.bot.handle(inbound('查查这个梗的出处'));
   assert.equal(x.chats.length,1);
   assert.equal(x.queries.length,1);
-  assert.deepEqual(x.queries[0],['测试公开问题',x.chats[0].c.time,'chat']);
+  assert.deepEqual(x.queries[0].slice(0,3),['测试公开问题',x.chats[0].c.time,'chat']);
+  assert.equal(x.queries[0][3].aborted,false);
   assert.equal(x.replies.length,1);
   assert.ok(x.replies[0][1].includes(page));
   assert.doesNotMatch(x.replies[0][1],/补充|普通回答/);
@@ -384,6 +386,47 @@ test('Consecutive and out-of-order citations keep the original URLs beside the c
   }
   for(const extra of ['https://fake.example.org','WWW.test.com','[伪造](x)','ftp://fake','cite','[来源 10]','\u202e','sk-'+'x'.repeat(30),'字'.repeat(1500)]){
     assert.equal(voicedSearch(r,[voice[0]+extra,voice[1]]),null);
+  }
+});
+
+test('搜索、摘要和润色将取消信号传到网络层，不写入模型请求正文',async t=>{
+  const pages=[{url:page,title:'公告',excerpt:'本次版本已经发布。'}];
+  let begin;
+  t.mock.method(globalThis,'fetch',async(_url,{signal,body})=>{
+    begin.resolve({signal,body});
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  });
+  for(const run of [
+    signal=>searchWeb('offline','公告','今日','chat',signal),
+    signal=>readExa('offline','公告','今日','chat',pages,signal),
+    signal=>composeSearch('offline',{query:'公告',question:'发布了吗',recent:[],facts:['本次版本已经发布。']},signal)
+  ]){
+    const controller=new AbortController();
+    begin=Promise.withResolvers();
+    const task=run(controller.signal);
+    const {signal,body}=await begin.promise;
+    assert.doesNotMatch(body,/"signal"\s*:/);
+    controller.abort();
+    assert.equal(signal.aborted,true);
+    await assert.rejects(task,{name:'AbortError'});
+  }
+});
+
+test('QQ 重连不等待旧的 OpenAI 搜索和润色，迟到的旧答案不能发送或存入记忆',async()=>{
+  for(const stage of ['search','composeSearch']){
+    const begin=Promise.withResolvers(),finish=Promise.withResolvers();
+    const x=fixture({[stage]:(...args)=>{begin.resolve(args.at(-1));return finish.promise;}});
+    const old=x.bot.handle(inbound('/搜索 上一次的资料'));
+    const signal=await begin.promise;
+    x.bot.localReady('retry');
+    assert.equal(signal.aborted,true);
+    x.bot.ready();
+    await x.bot.handle(inbound('/状态','after'));
+    assert.deepEqual(x.replies.map(r=>r[0]),['after']);
+    finish.resolve(stage==='search'?readWebResult(apiResult()):{paragraphs:['迟到的资料']});
+    await old;
+    assert.deepEqual(x.replies.map(r=>r[0]),['after']);
+    assert.equal(x.vault.load().turns.length,0);
   }
 });
 

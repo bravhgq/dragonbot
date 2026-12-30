@@ -103,6 +103,50 @@ test('同一个公开问题合并并发请求，缓存过期或清空后重新�
   assert.deepEqual(await running,[]);assert.equal(y.fallback.length,0);
 });
 
+test('取消前不发请求，取消已发出的请求不冒领退款，也不触发回退或冷却',async()=>{
+  const cancelled=new AbortController();
+  cancelled.abort();
+  let count=0;
+  const x=fixture({limit:2,send:async(_,opts)=>{
+    if(++count===1)return new Promise((_,reject)=>{
+      opts.signal.addEventListener('abort',()=>reject(opts.signal.reason),{once:true});
+    });
+    return reply();
+  }});
+  const run=signal=>x.client.search('观测站',null,'chat',false,signal);
+  await assert.rejects(run(cancelled.signal),{name:'AbortError'});
+  assert.equal(count,0);assert.equal(x.client.usage().used,0);
+  const current=new AbortController(),pending=run(current.signal);
+  current.abort();
+  await assert.rejects(pending,{name:'AbortError'});
+  assert.equal(x.client.usage().used,1);assert.equal(x.fallback.length,0);
+  assert.equal((await run())[0].url,url);
+  assert.equal(count,2);assert.equal(x.client.usage().used,2);
+});
+
+test('Exa 只在所有等待者都取消后中止，迟到的限流不能影响新任务',async()=>{
+  let signal,count=0;
+  const finish=Promise.withResolvers();
+  const exa=createExa({send:async(_,opts)=>{
+    signal=opts.signal;
+    if(++count===1)return finish.promise;
+    return Response.json({id:1,jsonrpc:'2.0',result:{content:[]}});
+  }});
+  const x=fixture({exa});
+  const run=signal=>x.client.search('观测站',null,'chat',true,signal);
+  const a=new AbortController(),b=new AbortController();
+  const p=run(a.signal),q=run(b.signal);
+  a.abort();await assert.rejects(p,{name:'AbortError'});
+  assert.equal(count,1);assert.equal(signal.aborted,false);
+  b.abort();await assert.rejects(q,{name:'AbortError'});
+  assert.equal(signal.aborted,true);
+  finish.resolve(new Response(null,{status:429}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(exa.available(),true);
+  assert.deepEqual(await run(),[]);assert.equal(count,2);
+  assert.equal(x.client.usage().used,0);
+});
+
 test('默认每日上限是 100 次，超过上限只查 Exa，原服务不可用就停止',async()=>{
   const x=fixture();
   for(let i=0;i<101;i++)await x.client.search('测试第 '+i+' 期');
@@ -168,6 +212,39 @@ test('尊重两个服务各自的 Retry-After，回退请求不转发密钥或�
   assert.equal(client.available(),true);assert.equal(client.available(true),false);
   assert.equal((await client.search('恢复查询'))[0].url,url);
   assert.equal(deep,2);assert.equal(requests.length,1);
+});
+
+test('余额不足时提示临时回退，等退避期结束且有新查询才恢复 DeepSeek',async()=>{
+  for(const [hint,wait] of [[null,300000],['600',600000],['9'.repeat(80),300000]]){
+    let deep=0;
+    const x=fixture({send:async()=>++deep===1?new Response('private',{status:402,
+      headers:hint?{'Retry-After':hint}:{}}):reply()});
+    const data={searchEngine:'exa'};
+    const status=cmd=>webPlan(data,cmd,false,1,x.client).local;
+    assert.deepEqual(await x.client.search('问题一'),[other]);
+    x.client.clear();
+    for(const cmd of ['/联网','/搜索引擎']){
+      assert.match(status(cmd),/余额不足.*暂用 Exa.*分钟后/);
+      assert.doesNotMatch(status(cmd),/private|offline-deep-fixture/);
+    }
+    assert.doesNotMatch(webPlan({...data,exaOnly:true},'/联网',false,1,x.client).local,/余额不足/);
+    x.tick(wait-1);
+    assert.deepEqual(await x.client.search('问题二'),[other]);
+    assert.equal(deep,1);assert.equal(x.client.usage().used,0);
+    x.tick(1);
+    assert.doesNotMatch(status('/联网'),/余额不足/);
+    assert.equal(deep,1);
+    assert.equal((await x.client.search('问题三'))[0].url,url);
+    assert.equal(deep,2);assert.equal(x.client.usage().used,1);
+  }
+  for(const status of [401,403]){
+    let count=0;
+    const x=fixture({send:async()=>{count++;return new Response(null,{status});}});
+    await x.client.search('授权异常');x.tick(48*3600000);
+    await x.client.search('新问题');
+    assert.equal(count,1);
+    assert.match(webPlan({searchEngine:'exa'},'/联网',false,1,x.client).local,/授权失败.*检查搜索密钥/);
+  }
 });
 
 test('网络故障、余额不足或服务异常只回退一次，请求本身被拒绝则停止',async()=>{

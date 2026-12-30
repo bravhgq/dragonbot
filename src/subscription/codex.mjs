@@ -22,16 +22,29 @@ export function subscriptionFailure(reason='connection'){
   if(reason==='context')e.code='context_length_exceeded';
   return e;
 }
+// 端口、耗时和请求编号里也可能出现 401 或 429，只认明确的 HTTP 状态。
+export function subscriptionStatus(error){
+  const status=error?.httpStatusCode??error?.http??error?.status;
+  if(/^[1-5]\d\d$/.test(String(status)))return Number(status);
+  const text=String(error?.message??error??'').trim();
+  const match=/\b(?:HTTP(?:\/[\d.]+)?|status(?: code)?|server response)(?:\s*[:=]\s*|\s+)([1-5]\d\d)(?=\s|$|[:,])/i.exec(text)??
+    /^([1-5]\d\d)(?:$|\s+(?:Unauthorized|Forbidden|Too Many Requests|Request Timeout|Gateway Timeout)\b)/i.exec(text);
+  return match?Number(match[1]):undefined;
+}
 // Never copy the CLI's raw diagnostic into QQ, the WebRTC page or a log.
-export function classify(error){
+export function classify(error,status=subscriptionStatus(error)){
   if(error?.subscription)return error;
+  if(status===429)return subscriptionFailure('quota');
+  if(status===401)return subscriptionFailure('login');
+  if(status===403)return subscriptionFailure('unsupported');
+  if(status===408||status===504)return subscriptionFailure('timeout');
   const text=String(error?.message??error??'');
   if(/maximum context|context.length|too many (?:initial |input )?tokens|initial realtime items|token limit/i.test(text))return subscriptionFailure('context');
-  if(/rate.?limit|usage.?limit|quota|429|insufficient.credit|out.of.credits/i.test(text))return subscriptionFailure('quota');
-  if(/sign.in|log.?in|authentication|unauthorized|not authenticated|401|refresh.token/i.test(text))return subscriptionFailure('login');
+  if(/rate.?limit|usage.?limit|quota|insufficient.credit|out.of.credits/i.test(text))return subscriptionFailure('quota');
+  if(/sign.in|log.?in|authentication|unauthorized|not authenticated|refresh.token/i.test(text))return subscriptionFailure('login');
   if(/model.{0,120}(?:not found|not available|unavailable|not supported|not allowed|not accessible)|(?:unsupported|unknown|invalid) model\b/i.test(text))return subscriptionFailure('model');
   if(error?.name==='TimeoutError'||/timed?\s*out|ETIMEDOUT|deadline (?:has )?(?:elapsed|exceeded)/i.test(text))return subscriptionFailure('timeout');
-  if(/unsupported|method not found|unknown variant|invalid params|invalid request|not available|not (?:allowed|supported)|experimental|403|unknown field/i.test(text))return subscriptionFailure('unsupported');
+  if(/unsupported|method not found|unknown variant|invalid params|invalid request|not available|not (?:allowed|supported)|experimental|unknown field/i.test(text))return subscriptionFailure('unsupported');
   return subscriptionFailure('connection');
 }
 export function cleanEnvironment(environment=process.env){

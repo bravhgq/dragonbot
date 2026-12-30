@@ -4,6 +4,16 @@ import {looksSecret} from '../memory/memory.mjs';
 // Only callers in an authenticated owner chat may reach the web request.
 // A search uses its own short public question, not the bot's private context.
 export const maxWebCalls=2;
+// 连接已断开时立即释放等待方。底层服务可能还在关闭进程或读完响应。
+export function waitForSearch(task,signal,onAbort){
+  if(!signal)return task;
+  return new Promise((resolve,reject)=>{
+    const abort=()=>{onAbort?.();reject(signal.reason);};
+    if(signal.aborted)abort();
+    else signal.addEventListener('abort',abort,{once:true});
+    Promise.resolve(task).then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
+  });
+}
 const modes={auto:'按需',manual:'手动',off:'已关闭'};
 export const webMode=data=>Object.hasOwn(modes,data?.webMode)?data.webMode:'auto';
 export function searchEngine(data){return !officialChat(companion)||data?.searchEngine==='exa'?'exa':'openai';}
@@ -18,6 +28,13 @@ function searchInfo(data,exa){
   if(engine==='Exa')return '免密钥搜索有共享限额。';
   const usage=exa.usage?.();
   const count=usage?.unavailable?'本地计数暂不可用。':usage?'今天已用 '+usage.used+'/'+usage.limit+' 次。':'';
+  const pause=exa.pause?.();
+  if(pause){
+    const reason={balance:'余额不足',access:'授权失败',limit:'暂时限流',unavailable:'暂时不可用'}[pause.reason];
+    const fallback=exa.available(true)?'暂用 Exa。':'Exa 也暂时不可用。';
+    const retry=pause.minutes?pause.minutes+' 分钟后有新查询时再试 DeepSeek。':'请检查搜索密钥和权限后重启伙伴。';
+    return count+'DeepSeek 搜索'+reason+'，'+fallback+retry;
+  }
   return count+'遇到限流、故障、无结果或达到每日上限时，自动改用 Exa。';
 }
 export function engineSummary(data,exa){

@@ -250,6 +250,32 @@ test('纯文字的建连失败只重试一次，先中断并释放旧会话，�
   assert.deepEqual(order,['start','thread','turn/start','turn/interrupt','close','start','thread','turn/start','close']);
 });
 
+test('端口和耗时中的数字不改变建连错误分类，收到 HTTP 状态后不能重发',async t=>{
+  for(const [message,reason,tries] of [
+    ['connect timeout 127.0.0.1:14010','timeout',2],
+    ['connect timeout 127.0.0.1:14290','timeout',2],
+    ['ECONNREFUSED 127.0.0.1:403','connection',2],
+    ['connect timeout after 429 ms','timeout',2],
+    ['401 ms connect timeout','timeout',2],
+    ['HTTP/1.1 401 Unauthorized','login',1],
+    ['unexpected status 429','quota',1],
+    ['status code:403','unsupported',1],
+    ['HTTP 504 connect timeout','timeout',1],
+    ['HTTP 500 connect timeout','timeout',1]
+  ]){
+    const {order}=offline(t,(client,method)=>{
+      if(method!=='turn/start')return;
+      client.emit('notice','turn/started',{turn:{id:'one'}});
+      client.emit('notice','error',{error:{...refused,message},willRetry:false});
+    });
+    await assert.rejects(subscriptionText(chat),{subscription:reason,attempts:tries});
+    assert.equal(order.filter(v=>v==='turn/start').length,tries);
+    t.mock.restoreAll();
+  }
+  assert.equal(classify({httpStatusCode:401,message:'HTTP 429'}).subscription,'login');
+  assert.equal(classify('Unexpected server response: 403').subscription,'unsupported');
+});
+
 test('建线程失败最多重连一次，取消或无剩余时限时不会重连',async t=>{
   for(const mode of ['twice','cancel','budget','aux']){
     const ctrl=new AbortController();

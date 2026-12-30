@@ -1,4 +1,4 @@
-import {CodexSession,subscriptionFailure,classify,takeSubscription,prepareSubscription} from './codex.mjs';
+import {CodexSession,subscriptionFailure,subscriptionStatus,classify,takeSubscription,prepareSubscription} from './codex.mjs';
 import {companion} from '../companion.mjs';
 
 const base='你是 DragonBot 中的对话模型。按本次提供的角色和任务输出最终结果。只处理给出的材料，不访问电脑、文件、网络或工具。';
@@ -30,14 +30,13 @@ function turnFailure(err){
   const code=err?.codexErrorInfo;
   const failure=code?.httpConnectionFailed??code?.responseStreamConnectionFailed??
     code?.responseStreamDisconnected??code?.responseTooManyFailedAttempts;
-  const status=failure?.httpStatusCode;
-  if(code==='usageLimitExceeded'||code==='rateLimitExceeded'||status===429)return subscriptionFailure('quota');
+  const status=failure?.httpStatusCode==null?subscriptionStatus(err):Number(failure.httpStatusCode);
+  if(code==='usageLimitExceeded'||code==='rateLimitExceeded')return subscriptionFailure('quota');
   if(code==='contextWindowExceeded')return subscriptionFailure('context');
   if(code==='modelNotFound')return subscriptionFailure('model');
-  if(code==='unauthorized'||status===401)return subscriptionFailure('login');
-  if(code==='badRequest'||status===403)return subscriptionFailure('unsupported');
-  if(status===408||status===504)return subscriptionFailure('timeout');
-  const result=classify(err);
+  if(code==='unauthorized')return subscriptionFailure('login');
+  if(code==='badRequest')return subscriptionFailure('unsupported');
+  const result=classify(err,status);
   // 收到 HTTP 状态码、读流超时或连接中断时无法确认上游是否已执行，不能重发。
   if((code?.httpConnectionFailed||code?.responseStreamConnectionFailed)&&status==null&&
     /\b(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|connection refused|dns error|connect timeout)\b/i.test(err.message))
