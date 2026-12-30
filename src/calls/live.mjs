@@ -380,9 +380,12 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       if(!active(c)||!snap||res.destroyed)return end(res,200,{});
       const value=!watchingReactions&&snap.value.type==='speak'&&isBreeze(c.voice?.model)
         ?{...snap.value,breeze:true}:snap.value;
-      const packet=await c.box.seal(value,(watchingReactions?'reaction:':'reply:')+snap.seq);
+      const binary=!watchingReactions&&data.audioVersion===1&&
+        (value.type==='pcm'||value.type==='speak')&&await c.box.sealAudio(value,snap.seq);
+      const packet=binary||await c.box.seal(value,(watchingReactions?'reaction:':'reply:')+snap.seq);
       // A PCM prefix survives appends to its own clip, never an interruption or replacement.
       if(!active(c)||res.destroyed||!(snap.current?snap.current():snap.seq===feed.version))return end(res,200,{});
+      if(binary)return end(res,200,packet,'application/octet-stream');
       return end(res,200,{seq:snap.seq,packet});
     }
     if(path==='/api/end'||path==='/api/ping'){

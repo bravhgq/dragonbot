@@ -46,9 +46,31 @@ function replyIssue(error){
   return issue?'api-'+issue:'thinking';
 }
 
-// Fresh WebCrypto keys per call. The tunnel relays encrypted captions, local
-// voice and the occasional requested still. The optional offline recognizer
-// receives separately authenticated microphone segments over this channel.
+// 每次通话单独协商密钥，字幕、配音、图片与麦克风片段分别封装。
+// 仅给声明支持版本 1 的接听页发送二进制音频。元数据和分块边界仍在密文中，
+// 旧版、非音频事件和不带样本的结束标记沿用原 JSON 通道及同一个重试游标。
+function packAudio(value){
+  const {sound,chunks,...info}=value;
+  const stream=value.type==='pcm';
+  const parts=stream?chunks:value.type==='speak'?[sound]:null;
+  if(!Array.isArray(parts)||!parts.length||parts.length>300)return null;
+  const raw=[];
+  let size=0;
+  for(const part of parts){
+    if(typeof part!=='string'||!part||part.length>(stream?128000:3300000))return null;
+    const bytes=Buffer.from(part,'base64');
+    size+=bytes.length;
+    if(!bytes.length||size>(stream?96000:2475000)||stream&&bytes.length%2)return null;
+    raw.push(bytes);
+  }
+  if(stream)info.sizes=raw.map(part=>part.length);
+  const meta=Buffer.from(JSON.stringify(info));
+  if(meta.length>65535)return null;
+  const length=Buffer.alloc(2);
+  length.writeUInt16BE(meta.length);
+  return Buffer.concat([length,meta,...raw]);
+}
+
 export async function exchange(peer){
   if(typeof peer!=='string'||!/^[a-zA-Z0-9+/]{87}=$/.test(peer))throw new Error('invalid public key');
   const theirs=await subtle.importKey('raw',Buffer.from(peer,'base64'),curve,false,[]);
@@ -56,6 +78,17 @@ export async function exchange(peer){
   const aes=await subtle.deriveKey({name:'ECDH',public:theirs},ours.privateKey,algorithm,false,['encrypt','decrypt']);
   const publicKey=Buffer.from(await subtle.exportKey('raw',ours.publicKey)).toString('base64');
   return {publicKey,
+    async sealAudio(payload,seq){
+      if(!Number.isSafeInteger(seq)||seq<1||seq>0xffffffff)return null;
+      const data=packAudio(payload);
+      if(!data)return null;
+      // 外层只含 4 字节游标、12 字节随机 IV 和认证密文。用途、版本和游标绑定到同一包。
+      const prefix=Buffer.alloc(4),iv=randomBytes(12);
+      prefix.writeUInt32BE(seq);
+      const additionalData=enc.encode('reply-audio-v1:'+seq);
+      const bytes=await subtle.encrypt({name:'AES-GCM',iv,additionalData},aes,data);
+      return Buffer.concat([prefix,iv,Buffer.from(bytes)]);
+    },
     async seal(payload,tag){
       const iv=randomBytes(12);
       const box=await subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(tag)},aes,enc.encode(JSON.stringify(payload)));

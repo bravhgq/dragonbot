@@ -701,7 +701,7 @@ async function speakLocal(m){
         localPending=m;show('play',true);voiceStatus('点一下打开声音');return;
       }
     }
-    const decoded=await ctx.decodeAudioData(bytes64(m.sound).buffer);
+    const decoded=await ctx.decodeAudioData((m.sound instanceof Uint8Array?m.sound:bytes64(m.sound)).buffer);
     if(!valid())return;
     if(m.topic&&!topics.valid(m.topic)){
       stopReply();voiceStatus('');void action({action:'skipped',id:m.id});return;
@@ -860,32 +860,71 @@ function handleLocal(m,own){
       break;
   }
 }
+// 二进制回复与 JSON 共享播放、确认和重试逻辑。解密和校验完成前不推进游标。
+async function readAudioPacket(bytes,after,key){
+  if(bytes.byteLength<36||bytes.byteLength>2541000)throw Error('audio size');
+  const seq=new DataView(bytes).getUint32(0);
+  if(seq<=after)throw Error('stale');
+  const iv=new Uint8Array(bytes,4,12),additionalData=aad('reply-audio-v1:'+seq);
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData},key,new Uint8Array(bytes,16));
+  const length=new DataView(plain).getUint16(0);
+  let pos=2+length;
+  if(pos>=plain.byteLength)throw Error('audio header');
+  const m=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array(plain,2,length)));
+  if(m.type==='speak'){
+    if(plain.byteLength-pos>2475000)throw Error('audio length');
+    // decodeAudioData 会接管整个缓冲区，单独复制净音频，避免把头信息送进解码器。
+    m.sound=new Uint8Array(plain.slice(pos));
+  }else if(m.type==='pcm'){
+    if(!Array.isArray(m.sizes)||!m.sizes.length||m.sizes.length>300||plain.byteLength-pos>96000)throw Error('audio chunks');
+    m.chunks=m.sizes.map(size=>{
+      if(!Number.isSafeInteger(size)||size<2||size%2||size>plain.byteLength-pos)throw Error('audio chunk');
+      const part=new Uint8Array(plain,pos,size);pos+=size;return part;
+    });
+    if(pos!==plain.byteLength)throw Error('audio tail');
+    delete m.sizes;
+  }else throw Error('audio type');
+  return {seq,message:m};
+}
 async function pollLocal(own){
-  let failures=0,failedAt=0,ahead;
-  const read=after=>post('next',{control,after},14500);
+  // 浏览器仍用旧播放器时，以兼容的 JSON 格式接听整通电话。
+  let failures=0,failedAt=0,ahead,binary=window.AstraBreeze?.audioVersion===1;
+  const read=after=>post('next',{control,after,...(binary?{audioVersion:1}:{})},14500);
   while(own===serial&&mode()==='active'&&hybrid){
+    const requestedBinary=binary;
     try{
       const r=await (ahead??read(rx));
       ahead=null;
       if(own!==serial||mode()!=='active')return;
-      if(!r.packet){if(failures)voiceStatus('');failures=0;failedAt=0;continue;}
-      if(!Number.isSafeInteger(r.seq)||r.seq<=rx)throw new Error('stale');
-      const buf=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes64(r.packet.iv),additionalData:aad('reply:'+r.seq)},
-        relayKey,bytes64(r.packet.box));
+      let message,seq;
+      if(r.audioBytes){
+        try{({message,seq}=await readAudioPacket(r.audioBytes,rx,relayKey));}
+        catch(e){binary=false;throw e;}
+      }else{
+        if(!r.packet){if(failures)voiceStatus('');failures=0;failedAt=0;continue;}
+        seq=r.seq;
+        if(!Number.isSafeInteger(seq)||seq<=rx)throw new Error('stale');
+        const buf=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes64(r.packet.iv),additionalData:aad('reply:'+seq)},
+          relayKey,bytes64(r.packet.box));
+        message=JSON.parse(new TextDecoder().decode(buf));
+      }
       if(own!==serial||mode()!=='active')return;
-      const message=JSON.parse(new TextDecoder().decode(buf));
       // 先验证当前包再请求下一包，让网络传输和手机端 PCM 解码、调度重叠。
       // 始终只保留一个读取请求，处理成功后才正式推进重试游标。
       if(localAsr&&message.type==='pcm'&&!message.done){
-        ahead=read(r.seq);
+        ahead=read(seq);
         ahead.catch(()=>{});
       }
       handleLocal(message,own);
-      rx=r.seq;failures=0;failedAt=0;
+      rx=seq;failures=0;failedAt=0;
     }catch(e){
       if(own!==serial||mode()!=='active')return;
       if(ahead){pendingRead?.abort();ahead=null;}
+      // 中间层可能改写响应类型或长度。成功响应无法解析时沿用原游标改取 JSON。
+      if(e.status===200)binary=false;
       if(e.status===403||e.status===410)return finish('通话已结束');
+      // 只在首次切换格式时立即补读，避免耗尽播放缓冲。后续失败正常退避。
+      if(requestedBinary&&!binary)continue;
       failedAt||=Date.now();
       if(Date.now()-failedAt>25500)return finish('通话中断了');
       voiceStatus('网络有点波动，正在重连…');
@@ -988,6 +1027,14 @@ async function post(path,body,limit=9000,cancel){
   try{
     const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(body),signal:ac.signal,referrerPolicy:'no-referrer',cache:'no-store',redirect:'error'});
+    if(path==='next'&&body.audioVersion===1&&r.ok&&r.headers?.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/octet-stream'){
+      if(Number(r.headers.get('content-length'))>2541000)throw Object.assign(Error('audio size'),{status:r.status});
+      try{return {audioBytes:await r.arrayBuffer()};}
+      catch(e){
+        if(ac.signal.aborted)throw e;
+        throw Object.assign(Error('audio body'),{status:r.status});
+      }
+    }
     if(path==='art'&&r.ok)return r.status===204?null:await r.blob();
     if(path==='avatar'&&r.ok)return await r.arrayBuffer();
     const data=await r.json().catch(()=>null);

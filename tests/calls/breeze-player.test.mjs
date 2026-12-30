@@ -18,7 +18,7 @@ test('本地 PCM 校验后提前请求下一包，丢包或处理失败按已确
   const poll=client.slice(client.indexOf('async function pollLocal('),client.indexOf('async function pollReactions('));
   const order=[];
   let attempts=0;
-  const env={serial:1,mode:()=>'active',hybrid:true,localAsr:true,control:'test',rx:0,relayKey:{},TextDecoder,
+  const env={window:{},serial:1,mode:()=>'active',hybrid:true,localAsr:true,control:'test',rx:0,relayKey:{},TextDecoder,
     bytes64:v=>v,aad:v=>v,pendingRead:null,
     setTimeout:fn=>fn(),voiceStatus(){},finish:()=>assert.fail('unexpected end'),
     async post(path,{after}){
@@ -45,6 +45,35 @@ test('本地 PCM 校验后提前请求下一包，丢包或处理失败按已确
     'read0','verify1','read1','process1','verify2','process2']);
 });
 
+test('新版手机协商二进制，损坏包或响应头异常时同游标退回 JSON，旧播放器不协商',async()=>{
+  const poll=client.slice(client.indexOf('async function readAudioPacket('),client.indexOf('async function pollReactions('));
+  const post=client.slice(client.indexOf('async function post('),client.indexOf('function removeHash('));
+  for(const kind of ['type','size','data','truncated','old']){
+    const requests=[],spoken=[],backoff=[];
+    const env={window:{AstraBreeze:kind==='old'?{}:{audioVersion:1}},serial:1,mode:()=>'active',
+      hybrid:true,localAsr:true,control:'test',rx:4,relayKey:{},TextDecoder,Response,AbortController,
+      bytes64:v=>v,aad:v=>v,pendingRead:null,voiceStatus(){},finish:()=>assert.fail('unexpected end'),
+      setTimeout:(fn,ms)=>{if(ms<3000){backoff.push(ms);fn();}},clearTimeout(){},
+      async fetch(url,{body}){
+        const {audioVersion,after}=JSON.parse(body);
+        requests.push([after,audioVersion]);
+        if(requests.length>2)return new Response(null,{status:403});
+        if(audioVersion){
+          const headers={'content-type':kind==='type'?'text/plain':'Application/Octet-Stream; charset=utf-8'};
+          if(kind==='size')headers['content-length']='2600000';
+          if(kind==='truncated')return new Response(new ReadableStream({start(c){c.error(TypeError('terminated'));}}),{headers});
+          return new Response(new Uint8Array(8),{headers});
+        }
+        return Response.json({seq:5,packet:{box:5}});
+      },
+      crypto:{subtle:{async decrypt(){return Buffer.from('{"id":"b","type":"speak"}');}}},
+      handleLocal({id}){spoken.push(id);env.hybrid=false;}};
+    await runInNewContext(post+poll+'\npollLocal(1)',env);
+    assert.deepEqual(requests,kind==='old'?[[4,undefined]]:[[4,1],[4,undefined]]);
+    assert.deepEqual(spoken,['b']);assert.equal(env.rx,5);assert.deepEqual(backoff,[]);
+  }
+});
+
 function phone({state='running',ack={accepted:true}}={}){
   const nodes=[],events=[],taps=[],meters=[],captions=[],animation=[],stats=[];
   const ctx={
@@ -69,7 +98,7 @@ function phone({state='running',ack={accepted:true}}={}){
     };}
   };
   let valid=true;
-  const env={window:{},ctx,atob,mode:()=>'active',serial:1,acceptedEnd:-1,
+  const env={window:{},ctx,atob,Uint8Array,mode:()=>'active',serial:1,acceptedEnd:-1,
     liveCue:null,liveLocal:true,localAsr:false,localPending:null,localAudio:null,playingId:'',topicBusy:false,
     actor:{phase(){},speak:m=>animation.push(m.id)},recorder:{tap:n=>taps.push(n)},observeVoice:n=>meters.push(n),
     topics:{valid:()=>valid,speaking(){},finished(){},caller(){}},subtitles:{phrase:id=>captions.push(id)},
@@ -86,6 +115,21 @@ function phone({state='running',ack={accepted:true}}={}){
   }
   return {send,handle,advance,nodes,ctx,events,stats,captions,animation,taps,meters,env,expire:()=>{valid=false;}};
 }
+
+test('二进制首包、JSON 续包和空尾包衔接，整句只解码净音频',async()=>{
+  const f=phone(),bytes=ms=>new Uint8Array(Buffer.from(chunk(ms),'base64'));
+  assert.equal(f.env.window.AstraBreeze.audioVersion,1);
+  f.send(0,[bytes(160),bytes(80)]);f.send(2,[chunk(120)]);f.send(3,[],true);
+  assert.equal(f.nodes[0].buffer.data[0],1234/32768);
+  assert.equal(f.nodes[1].at,f.nodes[0].at+.24);
+  f.advance(.5);await tick();
+  assert.deepEqual(f.events,[['began','a'],['played','a']]);
+  const g=phone(),sound=bytes(240);
+  let decoded;
+  g.ctx.decodeAudioData=async raw=>{decoded=raw;return {duration:.24};};
+  g.handle({id:'s',type:'speak',sound,end:1},1);await tick();g.advance(.5);await tick();
+  assert.equal(decoded,sound.buffer);assert.deepEqual(g.events,[['began','s'],['played','s']]);
+});
 
 test('Breeze plays before EOF, queues contiguous PCM and acknowledges the drained clip after began',async()=>{
   const {promise,resolve}=Promise.withResolvers();

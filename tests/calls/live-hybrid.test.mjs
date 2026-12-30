@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {webcrypto,randomBytes} from 'node:crypto';
 import {setTimeout as wait,setImmediate as flush} from 'node:timers/promises';
 import {EventEmitter} from 'node:events';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import {conversation,exchange} from '../../src/calls/live-hybrid.mjs';
 import {subscriptionSight} from '../../src/subscription/voice.mjs';
 import {liveSession,listenSession,connectLive} from '../../src/calls/live-model.mjs';
@@ -18,6 +20,9 @@ const text={ja:'赤だよ。',out:'是红色的。',tone:'tease'};
 const audio={sound:'ZmFrZQ==',duration:1200,fmt:'mp3'};
 const fragment=(n,delta)=>({type:'session.input_transcript.delta',event_id:'e'+n,delta,start_ms:n*200,end_ms:n*200+180});
 const token=()=>randomBytes(24).toString('hex');
+const player=readFileSync(new URL('../../web/call/live-client.js',import.meta.url),'utf8');
+const readPacket=runInNewContext(player.slice(player.indexOf('async function readAudioPacket('),
+  player.indexOf('async function pollLocal('))+'\nreadAudioPacket',{TextDecoder,Uint8Array,crypto:webcrypto,aad:s=>enc.encode(s)});
 async function phone(){
   const client=await subtle.generateKey(curve,false,['deriveKey']);
   const pub=Buffer.from(await subtle.exportKey('raw',client.publicKey)).toString('base64');
@@ -28,7 +33,7 @@ async function phone(){
   },async read(p,tag){
     const raw=await subtle.decrypt({name:'AES-GCM',iv:Buffer.from(p.iv,'base64'),additionalData:enc.encode(tag)},aes,Buffer.from(p.box,'base64'));
     return JSON.parse(Buffer.from(raw).toString('utf8'));
-  },async pack(buf,tag){
+  },readAudio:(bytes,after=0)=>readPacket(bytes,after,aes),async pack(buf,tag){
     const iv=randomBytes(12),box=await subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(tag)},aes,buf);
     return {iv:iv.toString('base64'),box:Buffer.from(box).toString('base64')};
   }};
@@ -680,6 +685,18 @@ test('only a fresh invitation can warm the voice, and only a connected phone can
   assert.ok(out.seq>0);assert.ok(!JSON.stringify(out).includes(audio.sound));
   const greeting=await pubkey.read(out.packet,'reply:'+out.seq);
   assert.equal(greeting.type,'speak');assert.equal(greeting.sound,audio.sound);
+  assert.equal((await send('next',{control:tkn,after:0,audioVersion:1})).status,403);
+  const binary=await send('next',{control:access,after:0,audioVersion:1});
+  assert.equal(binary.headers.get('content-type'),'application/octet-stream');
+  const bytes=await binary.arrayBuffer();
+  const {seq,message}=await pubkey.readAudio(bytes);
+  assert.equal(seq,out.seq);
+  assert.deepEqual({...message,sound:Buffer.from(message.sound).toString('base64')},greeting);
+  assert.equal(message.sound.buffer.byteLength,message.sound.byteLength);
+  await assert.rejects(pubkey.readAudio(bytes,seq),/stale/);
+  const old=await (await send('next',{control:access,after:0,audioVersion:2})).json();
+  assert.equal(old.seq,seq);
+  assert.deepEqual(await pubkey.read(old.packet,'reply:'+seq),greeting);
   assert.equal((await (await send('action',{control:access,action:'played',id:'no'})).json()).accepted,false);
   assert.equal((await (await send('frame',{control:access,ticket:'stray'})).json()).accepted,false);
   assert.equal((await send('action',{control:access,action:'camera',version:1,on:true,screen:true})).status,403);
@@ -727,6 +744,18 @@ test('encrypted PCM respects the off switch and needs worker and client support;
     assert.equal(prefix.offset,0);assert.equal(prefix.zh,'先说一段。');
     assert.deepEqual(prefix.chunks,[data,data]);assert.equal(prefix.done,false);
     assert.ok(first.seq<live.version); // valid despite newer chunks
+    const readBinary=async after=>{
+      const r=await fetch(origin+'/api/next',{method:'POST',headers:{'Content-Type':'application/json',Origin:origin},
+        body:JSON.stringify({control,after,audioVersion:1})});
+      assert.equal(r.headers.get('content-type'),'application/octet-stream');
+      const bytes=await r.arrayBuffer();
+      const {seq,message}=await client.readAudio(bytes,after);
+      return {size:bytes.byteLength,seq,value:JSON.parse(JSON.stringify({...message,
+        chunks:message.chunks.map(part=>Buffer.from(part).toString('base64'))}))};
+    };
+    const bin=await readBinary(0);
+    assert.equal(bin.seq,first.seq);assert.deepEqual(bin.value,prefix);
+    assert.ok(bin.size<Buffer.byteLength(JSON.stringify(first))*.58);
     tail.resolve({duration:3000});await flush();
     const retry=await post('next',{after:0});
     assert.equal(retry.seq,first.seq);
@@ -735,6 +764,8 @@ test('encrypted PCM respects the off switch and needs worker and client support;
     assert.equal(end.seq,live.version);
     assert.deepEqual(await client.read(end.packet,'reply:'+end.seq),
       {type:'pcm',id:prefix.id,offset:2,chunks:[data],done:true});
+    const last=await readBinary(first.seq);
+    assert.equal(last.seq,end.seq);assert.deepEqual(last.value,{type:'pcm',id:prefix.id,offset:2,chunks:[data],done:true});
     assert.ok((await post('action',{action:'began',id:prefix.id})).accepted);
     assert.ok((await post('action',{action:'played',id:prefix.id})).accepted);
     const idle=await post('next',{after:0});

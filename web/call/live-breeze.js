@@ -85,8 +85,9 @@ window.AstraBreeze=function({ctx,decode,targetMs,canStart,started,finished,pause
     const before=total;
     for(let i=offset-m.offset;i<m.chunks.length;i++){
       const part=m.chunks[i];
-      if(typeof part!=='string'||!part.length||part.length>128000)return failed();
-      const raw=decode(part);
+      const binary=part instanceof Uint8Array;
+      if((!binary&&typeof part!=='string')||!part.length||part.length>(binary?96000:128000))return failed();
+      const raw=binary?part:decode(part);
       if(!raw.length||raw.length%2||total+raw.length/2>=24*rate)return failed();
       total+=raw.length/2;queued+=raw.length/2;offset++;waiting.push(raw);
     }
@@ -106,6 +107,7 @@ window.AstraBreeze=function({ctx,decode,targetMs,canStart,started,finished,pause
   }
   return {bus,push,close};
 };
+window.AstraBreeze.audioVersion=1;
 
 // Abort the logical clip immediately. Only the retiring graph lives for
 // another 5 ms, including the recorder and avatar taps on the gain node.
