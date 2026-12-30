@@ -160,13 +160,14 @@ function prepareMandarin(voice,signal){
     if(!head||!/\p{Script=Han}/u.test(head))return;
     const stop=new AbortController(),cancel=AbortSignal.any([signal,stop.signal]);
     const clip={type:'pcm',chunks:[]};
-    const item=draft={head,tone,stop,clip,done};
+    const item=draft={head,tone,stop,clip,done,startedAt:performance.now()};
     let bytes=0;
     // 两段共用同一个 PCM 游标，合计仍须符合客户端的 24 秒和 300 块上限。
     item.push=chunk=>{
       if(cancel.aborted)return;
       bytes+=Buffer.byteLength(chunk,'base64');
       if(bytes>=24*24000*2||clip.chunks.length>=300)throw Error('speech limit');
+      item.firstAt??=performance.now();
       clip.chunks.push(chunk);
       item.publish?.(clip);
     };
@@ -197,7 +198,12 @@ function prepareMandarin(voice,signal){
       update(clip);
     };
   }
-  return {onVoiceDraft,take};
+  // 只有真正采用草稿的首包才计入预合成。改稿或失败重试不能冒充节省的时间。
+  function timings(finalAt){
+    if(!draft?.publish||draft.firstAt==null)return {};
+    return {previewMs:draft.firstAt-draft.startedAt,overlapMs:Math.min(finalAt,draft.firstAt)-draft.startedAt};
+  }
+  return {onVoiceDraft,take,timings};
 }
 
 export function conversation({voice,delegate,signal,language='ja',streaming=false,remember=false,fullContext=false,settleMs=620,frameMs=2400,waitMs=9500,now=Date.now,
@@ -456,7 +462,7 @@ export function conversation({voice,delegate,signal,language='ja',streaming=fals
       function markAudio(){
         if(!stats||header.timing)return;
         const first=performance.now();
-        header.timing={...stats,ttsMs:first-synthesis,hostMs:first-measure.at};
+        header.timing={...stats,...draft?.timings(synthesis),ttsMs:first-synthesis,hostMs:first-measure.at};
       }
       if(streaming){
         const update=pcm=>{

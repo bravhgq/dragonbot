@@ -443,7 +443,7 @@ body[data-companion] .callName{max-width:24vw;overflow:hidden;white-space:nowrap
 .timingHead,#timingList details div,#timingList>div>span{display:flex;justify-content:space-between;align-items:center}
 #timingTitle{font-size:19px;font-weight:550;margin:0}
 #timingClose{background:#f0ecff12;width:34px;height:34px;border-radius:50%;font-size:22px}
-#timingSummary{color:#dfddff;margin:12px 0 16px;font-size:14px}
+#timingSummary{color:#dfddff;margin:12px 0 16px;font-size:14px;line-height:1.7;text-wrap:pretty}
 #timingList{overflow:auto;min-height:0;overscroll-behavior:contain}
 #timingList>div,#timingList>details{border-radius:14px;background:#e2dcff0d;border:1px solid #d3d4ff26;margin-bottom:7px;font-size:14px}
 #timingList summary,#timingList>div>span{padding:11px 15px}

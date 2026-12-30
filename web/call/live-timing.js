@@ -9,7 +9,8 @@ window.AstraTiming=(()=>{
   const sheet=el('timingSheet'),clock=el('clockBox'),badge=el('timingBadge');
   const seconds=ms=>(ms/1000).toFixed(2)+' 秒';
   const labels={pause:'静音断句',asr:'语音识别',view:'等候画面',model:'模型完整回复',
-    prepare:'调度与准备',tts:'配音首包',whole:'整句配音',relay:'传输与排队',play:'缓冲到出声'};
+    prepare:'调度与准备',tts:'定稿后等首包',whole:'整句配音',relay:'传输与排队',play:'缓冲到出声'};
+  const localDetails={...labels,preview:'预合成首包耗时',overlap:'其中与定稿前重叠'};
   const liveStages={collectMs:'首字到断句',queueMs:'排队等待',translateMs:'转日语等待',
     ttsMs:'本地配音',captionMs:'配音后等字幕'};
   const zhLabels={collectMs:'首字到断句',queueMs:'排队等待',ttsMs:'中文配音',playMs:'收到音频到出声',otherMs:'其他与估算误差'};
@@ -38,14 +39,24 @@ window.AstraTiming=(()=>{
     return parts;
   }
   function summary(){
-    const total=rows.reduce((n,r)=>n+r.total,0);
-    el('timingSummary').textContent=rows.length?
-      rows.length+' 轮　平均 '+seconds(total/rows.length)+'　最快 '+seconds(Math.min(...rows.map(r=>r.total))):
-      enabled?'等她回答第一句…':'没有可统计的回复';
+    const times=rows.map(r=>r.total).sort((a,b)=>a-b),n=times.length;
+    const text=[];
+    if(n){
+      const median=(times[Math.floor((n-1)/2)]+times[Math.floor(n/2)])/2;
+      text.push(n+' 轮','平均 '+seconds(times.reduce((a,b)=>a+b,0)/n),'中位 '+seconds(median));
+      if(n>=10)text.push('P90 '+seconds(times[Math.ceil(n*.9)-1]));
+      // 同一次通话可能有的轮次不看图。按全部轮次分摊，避免一次长等待盖过常见瓶颈。
+      if(local&&n>=3){
+        const [key,ms]=Object.keys(labels).map(k=>[k,rows.reduce((sum,r)=>sum+(r[k]??0),0)/n])
+          .sort((a,b)=>b[1]-a[1])[0];
+        if(ms>0)text.push('平均耗时最长的是'+labels[key]+'（每轮 '+seconds(ms)+'）');
+      }
+    }
+    el('timingSummary').textContent=n?text.join('　'):enabled?'等她回答第一句…':'没有可统计的回复';
     el('timingSave').hidden=!rows.length;
   }
   function save(){
-    const fields=local?labels:hasLiveDetails?liveLabels:{};
+    const fields=local?localDetails:hasLiveDetails?liveLabels:{};
     const keys=Object.keys(fields);
     const header=['轮次','接通后开口时间 (ms)','回复延迟 (ms)',...keys.map(k=>fields[k]+' (ms)')];
     const data=rows.map((r,i)=>[i+1,r.at,r.total,...keys.map(k=>r[k])].join(','));
@@ -57,7 +68,7 @@ window.AstraTiming=(()=>{
   function add(row){
     rows.push(row);
     badge.textContent='回复 '+seconds(row.total);
-    const fields=local?labels:row.collectMs!==undefined?liveLabels:null;
+    const fields=local?localDetails:row.collectMs!==undefined?liveLabels:null;
     const item=document.createElement(fields?'details':'div'),title=document.createElement(fields?'summary':'span');
     title.textContent='第 '+rows.length+' 轮';
     const time=document.createElement('b');
@@ -152,6 +163,10 @@ window.AstraTiming=(()=>{
       prepare:ms(stats.hostMs-stats.asrMs-(stats.viewMs??0)-(stats.modelMs??0)-stats.ttsMs),
       [m.type==='pcm'?'tts':'whole']:ms(stats.ttsMs),
       relay:ms(p.received-p.end-stats.hostMs),play:ms(due-p.received)};
+    if(m.type==='pcm'&&Number.isFinite(stats.previewMs)&&Number.isFinite(stats.overlapMs)&&
+       stats.overlapMs>=0&&stats.overlapMs<=stats.previewMs&&stats.previewMs<=stats.hostMs){
+      parts.preview=ms(stats.previewMs);parts.overlap=ms(stats.overlapMs);
+    }
     if(stats.viewMs!=null)parts.view=ms(stats.viewMs);
     if(stats.modelMs!=null)parts.model=ms(stats.modelMs);
     record(due,p.end-p.pause,parts);
@@ -194,7 +209,7 @@ window.AstraTiming=(()=>{
     clock.title='查看性能计时';
     badge.hidden=false;badge.textContent='性能计时';
     el('timingNote').textContent=(local?
-      '从最后一段语音结束算到首个有声片段预计播放。模型计完整请求，流式配音计首包，整句配音计合成完成。调度与准备含记忆检索等，传输与排队为两端差值。':
+      '从说完到预计出声。模型计完整请求，配音只计定稿后仍需等待的部分。预合成首包和重叠时间单列，不重复相加。传输与排队为两端差值。':
       'GPT-Live 估算说完到出声的总延迟，中文和日语配音可查看分段耗时。抢话、噪声或后台限速可能造成漏计或误差。')+
       ' 仅在本页保留计时数据，关闭后清空。';
     summary();

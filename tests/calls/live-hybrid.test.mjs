@@ -92,6 +92,37 @@ test('本地预合成先缓存首句，最终校验后两段音频共用一条�
   assert(c.control({action:'played',id:pcm.id}));
   assert.deepEqual(c.resume(),[{user:'想出门吗？',assistant:first+tail}]);
 });
+test('已采用的预合成单列真实首包和重叠时间，定稿后的等待不重复计算',async t=>{
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  for(const early of [true,false]){
+    const tone='warm',out='一起出去走走。';
+    const pending=Promise.withResolvers();
+    const {c,next}=draftCall(t,async({onVoiceDraft})=>{
+      now=300;
+      onVoiceDraft({out,tone,done:true});
+      now=600;
+      return {out,tone};
+    },async(line,push)=>{
+      if(!early)await pending.promise;
+      now=early?500:800;
+      push('AAE=');return {duration:320};
+    });
+    c.start();confirm(c,(await next('speak')).id);
+    now=100;
+    c.listen({...fragment(1,'晚上做什么？'),measure:{seq:1,at:0,asrMs:100}});
+    if(!early){
+      await next('thinking');await flush();
+      pending.resolve();
+    }
+    const {timing}=await next('pcm');
+    assert.equal(timing.previewMs,early?200:500);
+    assert.equal(timing.overlapMs,early?200:300);
+    assert.equal(timing.ttsMs,early?0:200);
+    assert.equal(timing.hostMs,early?600:800);
+    c.stop();
+  }
+});
 test('改稿、语气变化或预合成出错后仅播完整通过校验的回复',async t=>{
   for(const reason of ['text','tone','error','changedTail']){
     const out='海边风很大。',tone='soft';

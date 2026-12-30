@@ -47,6 +47,24 @@ test('only the matched first audible buffer counts, with no repeated chunks or c
   assert.match(text,/1,2780,1980,600,115,390,240,45,230,,90,270/);
   assert.doesNotMatch(text,/不该导出|topic|seq|stale/);
 });
+test('时间分布与主要等待项按全部轮次统计，预合成不重复累加或导出额外数据',async()=>{
+  const {timing,at,csv,get}=setup(true);
+  for(let seq=1;seq<=10;seq++){
+    const end=seq*4000;
+    timing.boundary(seq,600,end);at(end+1100+seq*20);timing.arrived(seq);
+    const stats={...clip.timing,seq,previewMs:seq===10?'隐私':800,overlapMs:700,ttsMs:100};
+    timing.scheduled({...clip,timing:stats},1,buffer());
+    if(seq<10)assert.doesNotMatch(get('timingSummary').textContent,/P90/);
+  }
+  timing.finish();
+  assert.match(get('timingSummary').textContent,/中位 1.81 秒.*P90 1.88 秒.*最长的是静音断句/);
+  const data=await csv();
+  assert.match(data,/预合成首包耗时.*其中与定稿前重叠/);
+  assert.match(data,/1,5120,1720,600,115,390,240,175,100,,100,0,800,700/);
+  assert.doesNotMatch(data,/隐私|不该导出/);
+  assert.match(data.split('\n').at(-1),/,,\s*$/);
+});
+
 test('a skipped clip with a silent lead-in is omitted, including on hangup',()=>{
   const {timing,at,rows}=setup(true);
   for(let seq=1;seq<=2;seq++){
