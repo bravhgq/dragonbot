@@ -138,7 +138,7 @@ test('the audio worklet ignores silence and clicks, discards a muted partial wor
 
 // Test the page's enable/disable path as well as the processor running in
 // its own realm. The fallback is used by some embedded mobile browsers.
-async function browserMic(worklet,asrPauseMs,boundary,options,send){
+async function browserMic(worklet,asrPauseMs,boundary,options,send,onError=reason=>assert.fail(reason)){
   const window={},packets=[];
   const channel={connect(){},disconnect(){}};
   let push;
@@ -168,7 +168,7 @@ async function browserMic(worklet,asrPauseMs,boundary,options,send){
   const mic=await window.AstraLocalMic(ctx,{},(pcm,entry)=>{
     packets.push({...entry,bytes:pcm.byteLength});
     return send?.(pcm,entry);
-  },reason=>assert.fail(reason),asrPauseMs,boundary,options);
+  },onError,asrPauseMs,boundary,options);
   mic.enable(true);
   const feed=(frames,volume=0)=>push(typeof volume==='function'?Float32Array.from({length:frames*320},(_,i)=>volume(i)):
     new Float32Array(frames*320).fill(volume));
@@ -176,6 +176,33 @@ async function browserMic(worklet,asrPauseMs,boundary,options,send){
 }
 
 for(const worklet of [true,false]){
+  test((worklet?'Worklet':'兼容模式')+' 队列满时保留缺包序号并丢弃同句续包，下一句和解除静音后正常发送',async()=>{
+    for(const [short,mute] of [[2,false],[3,false],[2,true]]){
+      const ends=[],errors=[];
+      const {mic,feed,packets}=await browserMic(worklet,600,seq=>ends.push(seq),{},null,reason=>errors.push(reason));
+      // 在首包发送前填满三个位置，让第 4 包恰好落在长句中段或开头。
+      for(let i=0;i<short;i++){feed(10,.1);feed(30);}
+      feed((4-short)*700,.1);
+      await wait(0);
+      assert.equal(packets.length,3);
+      assert(!mic.busy);
+      if(mute){
+        feed(10,.1);mic.enable(false);mic.enable(true);
+      }else{
+        feed(710,.1);feed(30);await wait(0);
+        assert.equal(packets.length,3);
+      }
+      feed(710,.1);feed(30);await wait(0);
+      const next=mute?5:7;
+      assert.deepEqual(errors,['slow']);
+      assert.deepEqual(ends,[...Array.from({length:short},(_,i)=>i+1),next+1]);
+      assert.deepEqual(packets.map(p=>[p.seq,p.phrase,p.more]),[
+        [1,1,false],[2,2,false],[3,3,short===2],[next,next,true],[next+1,next,false]
+      ]);
+      assert(!mic.busy);
+      mic.close();
+    }
+  });
   test((worklet?'Worklet':'兼容模式')+' 仅在持续发声时提示降音，短句自动断句且尊重显式停顿',async()=>{
     const vowel=i=>.03*Math.sin(2*Math.PI*i/80);
     for(const [autoPause,ms,frames] of [[true,600,18],[false,600,30],[false,420,21],[false,1000,50]]){

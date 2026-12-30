@@ -126,9 +126,14 @@
         if(!data.talking||!(ctx.currentTime-data.clock>.3))hint(data.talking);
         return;
       }
-      if(waiting>=3){error('slow');return;}
       const seq=++serial;
       if(!data.continuing)phrase=seq;
+      // 丢包也占用序号，避免服务端把断开的语音拼在一起。队列恢复后从下一句重新发送。
+      if(!phrase||waiting>=3){
+        new Uint8Array(data.pcm).fill(0);
+        if(phrase){phrase=0;error('slow');}
+        return;
+      }
       const entry={seq,phrase,more:data.more};
       if(boundary&&!data.more){
         const queued=Number.isFinite(data.clock)?Math.max(0,ctx.currentTime-data.clock)*1000:0;
@@ -159,7 +164,7 @@
     function enable(next){
       if(closed||next===on)return;
       on=next;epoch++;
-      if(!on){hint(false);abort.abort();abort=new AbortController();}
+      if(!on){phrase=0;hint(false);abort.abort();abort=new AbortController();}
       if(node.port)node.port.postMessage({on,epoch,asrPauseMs,timed:!!boundary,autoPause,activity:!!activity});
       else push=on?segmenter(ctx.sampleRate,data=>queue({...data,epoch}),asrPauseMs,autoPause,activity&&hint):null;
     }
